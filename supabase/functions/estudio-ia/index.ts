@@ -1,6 +1,6 @@
 // Función de IA de Mis Estudios: pasar fotos de apuntes a texto, resúmenes,
 // explicaciones, ejercicios (explicar y corregir) y tests.
-// IA gratis: Groq (secreto GROQ_API_KEY) y, si no, Google Gemini (secreto GEMINI_API_KEY).
+// IA gratis: Ollama Cloud (OLLAMA_API_KEY), Groq (GROQ_API_KEY) o Google Gemini (GEMINI_API_KEY).
 //
 // La app envía peticiones pequeñas: las fotos y los apuntes los lee esta función
 // directamente de Supabase (con la sesión del usuario, así solo ve lo suyo).
@@ -92,6 +92,35 @@ async function groq(key: string, prompt: string, images: Img[], asJson: boolean,
   return { error: last === 429 ? "limite" : last === 401 || last === 403 ? "clave_mala" : "ia" };
 }
 
+// Ollama Cloud (plan gratis, sin tarjeta): se usa si existe el secreto OLLAMA_API_KEY.
+async function ollama(key: string, prompt: string, images: Img[], asJson: boolean) {
+  const conFotos = images.length > 0;
+  const modelos = conFotos
+    ? [Deno.env.get("ESTUDIO_OLLAMA_MODELO_FOTOS"), "qwen3-vl:235b-cloud", "ministral-3:14b-cloud", "gemma3:27b-cloud"]
+    : [Deno.env.get("ESTUDIO_OLLAMA_MODELO"), "gpt-oss:120b-cloud", "deepseek-v3.1:671b-cloud", "qwen3-vl:235b-cloud", "gpt-oss:20b-cloud"];
+  const user: Record<string, unknown> = { role: "user", content: prompt + (asJson ? "\n\nResponde SOLO con el JSON, sin texto antes ni después." : "") };
+  if (conFotos) user.images = images.map((im) => im.data);
+  let last = 0;
+  for (const m of modelos.filter(Boolean) as string[]) {
+    const r = await fetch("https://ollama.com/api/chat", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: m, stream: false, think: false, messages: [{ role: "system", content: SISTEMA }, user], options: { temperature: asJson ? 0.4 : 0.6 } }),
+    });
+    last = r.status;
+    if (r.ok) {
+      const d = await r.json();
+      const text = String(d.message?.content || "").replace(/^<think>[\s\S]*?<\/think>\s*/, "");
+      if (text) return { text };
+      continue;
+    }
+    console.error("Ollama", m, r.status, (await r.text()).slice(0, 400));
+    if ([400, 403, 404, 413, 429, 500, 502, 503].includes(r.status)) continue;
+    break;
+  }
+  return { error: last === 429 ? "limite" : last === 401 ? "clave_mala" : "ia" };
+}
+
 async function apuntes(sb: SupabaseClient, aid: string, temaIds: string[] | null | undefined) {
   let tq = sb.from("estudio_temas").select("id,nombre,orden,created_at").eq("asignatura_id", aid);
   if (temaIds && temaIds.length) tq = tq.in("id", temaIds);
@@ -138,7 +167,8 @@ Deno.serve(async (req) => {
   const limpia = (v?: string) => (v || "").replace(/[^\x21-\x7E]/g, "").replace(/^["']|["']$/g, "");
   const groqKey = limpia(Deno.env.get("GROQ_API_KEY"));
   const key = limpia(Deno.env.get("GEMINI_API_KEY"));
-  if (!key && !groqKey) return json({ error: "sin_clave" });
+  const ollamaKey = limpia(Deno.env.get("OLLAMA_API_KEY"));
+  if (!key && !groqKey && !ollamaKey) return json({ error: "sin_clave" });
 
   let body: { prompt?: string; fotos?: string[]; ctx?: Ctx[]; json?: boolean; max_tokens?: number };
   try { body = await req.json(); } catch { return json({ error: "peticion" }, 400); }
@@ -152,7 +182,7 @@ Deno.serve(async (req) => {
 
   // Contexto: apuntes, lo estudiado en un día, o una explicación guardada
   const ctx = Array.isArray(body.ctx) ? body.ctx.slice(0, 12) : [];
-  let restante = groqKey ? 90000 : 230000; // Groq gratis admite menos texto por petición
+  let restante = (groqKey || ollamaKey) ? 120000 : 230000; // Groq gratis admite menos texto por petición
   for (let i = 0; i < ctx.length; i++) {
     const c = ctx[i];
     let txt = "";
@@ -175,9 +205,10 @@ Deno.serve(async (req) => {
 
   const maxTokens = Math.min(Math.max(Number(body.max_tokens) || 12000, 500), 24000);
   const asJson = !!body.json;
-  if (groqKey) {
-    const r = await groq(groqKey, prompt, images, asJson, maxTokens);
-    if (!r.error || !key) return json(r);
-  }
-  return json(await gemini(key, prompt, images, asJson, maxTokens));
+  // Se prueba cada IA que tenga clave, por orden, hasta que una responda
+  let r: { text?: string; error?: string } = { error: "sin_clave" };
+  if (ollamaKey) { r = await ollama(ollamaKey, prompt, images, asJson); if (!r.error) return json(r); }
+  if (groqKey) { r = await groq(groqKey, prompt, images, asJson, maxTokens); if (!r.error) return json(r); }
+  if (key) { r = await gemini(key, prompt, images, asJson, maxTokens); }
+  return json(r);
 });
