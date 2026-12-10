@@ -1,6 +1,6 @@
 // Función de IA de Mis Estudios: pasar fotos de apuntes a texto, resúmenes,
 // explicaciones, ejercicios (explicar y corregir) y tests.
-// Usa Google Gemini (plan gratis) con el secreto GEMINI_API_KEY del proyecto.
+// IA gratis: Groq (secreto GROQ_API_KEY) y, si no, Google Gemini (secreto GEMINI_API_KEY).
 //
 // La app envía peticiones pequeñas: las fotos y los apuntes los lee esta función
 // directamente de Supabase (con la sesión del usuario, así solo ve lo suyo).
@@ -34,7 +34,7 @@ async function gemini(key: string, prompt: string, images: Img[], asJson: boolea
   const parts: unknown[] = [];
   for (const im of images) parts.push({ inline_data: { mime_type: im.mime, data: im.data } });
   parts.push({ text: prompt });
-  const modelos = [Deno.env.get("ESTUDIO_GEMINI_MODELO"), "gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest"].filter(Boolean) as string[];
+  const modelos = [Deno.env.get("ESTUDIO_GEMINI_MODELO"), "gemini-3.6-flash", "gemini-flash-latest", "gemini-3-flash", "gemini-2.5-flash", "gemini-flash-lite-latest"].filter(Boolean) as string[];
   let last = 0;
   for (const m of modelos) {
     const gen: Record<string, unknown> = { maxOutputTokens: maxTokens, temperature: asJson ? 0.4 : 0.6 };
@@ -54,10 +54,42 @@ async function gemini(key: string, prompt: string, images: Img[], asJson: boolea
       continue;
     }
     console.error("Gemini", m, r.status, (await r.text()).slice(0, 500));
-    if (r.status === 429 || r.status === 404 || r.status === 400 || r.status === 500 || r.status === 503) continue;
+    if ([400, 401, 403, 404, 429, 500, 503].includes(r.status)) continue; // probar el siguiente modelo
     break;
   }
-  return { error: last === 429 ? "limite" : "ia" };
+  return { error: last === 429 ? "limite" : last === 401 || last === 403 ? "clave_mala" : "ia" };
+}
+
+// Groq (plan gratis, sin tarjeta): se usa si existe el secreto GROQ_API_KEY.
+async function groq(key: string, prompt: string, images: Img[], asJson: boolean, maxTokens: number) {
+  const conFotos = images.length > 0;
+  const modelos = conFotos
+    ? [Deno.env.get("ESTUDIO_GROQ_MODELO_FOTOS"), "meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct"]
+    : [Deno.env.get("ESTUDIO_GROQ_MODELO"), "openai/gpt-oss-120b", "llama-3.3-70b-versatile", "meta-llama/llama-4-scout-17b-16e-instruct"];
+  const content: unknown[] = images.slice(0, 5).map((im) => ({ type: "image_url", image_url: { url: `data:${im.mime};base64,${im.data}` } }));
+  content.push({ type: "text", text: prompt });
+  let last = 0;
+  for (const m of modelos.filter(Boolean) as string[]) {
+    const body: Record<string, unknown> = {
+      model: m, temperature: asJson ? 0.4 : 0.6, max_completion_tokens: Math.min(maxTokens, conFotos ? 8000 : 16000),
+      messages: [{ role: "system", content: SISTEMA }, { role: "user", content: conFotos ? content : prompt }],
+    };
+    if (asJson) body.response_format = { type: "json_object" };
+    const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST", headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    last = r.status;
+    if (r.ok) {
+      const d = await r.json();
+      const text = d.choices?.[0]?.message?.content || "";
+      if (text) return { text };
+      continue;
+    }
+    console.error("Groq", m, r.status, (await r.text()).slice(0, 400));
+    if ([400, 404, 413, 429, 500, 503].includes(r.status)) continue;
+    break;
+  }
+  return { error: last === 429 ? "limite" : last === 401 || last === 403 ? "clave_mala" : "ia" };
 }
 
 async function apuntes(sb: SupabaseClient, aid: string, temaIds: string[] | null | undefined) {
@@ -102,8 +134,11 @@ Deno.serve(async (req) => {
     if (p.role !== "authenticated" || !p.sub || p.is_anonymous) return json({ error: "sesion" }, 401);
   } catch { return json({ error: "sesion" }, 401); }
 
-  const key = Deno.env.get("GEMINI_API_KEY");
-  if (!key) return json({ error: "sin_clave" });
+  // Claves (se limpian por si se pegaron con espacios, saltos de línea o comillas)
+  const limpia = (v?: string) => (v || "").replace(/[^\x21-\x7E]/g, "").replace(/^["']|["']$/g, "");
+  const groqKey = limpia(Deno.env.get("GROQ_API_KEY"));
+  const key = limpia(Deno.env.get("GEMINI_API_KEY"));
+  if (!key && !groqKey) return json({ error: "sin_clave" });
 
   let body: { prompt?: string; fotos?: string[]; ctx?: Ctx[]; json?: boolean; max_tokens?: number };
   try { body = await req.json(); } catch { return json({ error: "peticion" }, 400); }
@@ -117,7 +152,7 @@ Deno.serve(async (req) => {
 
   // Contexto: apuntes, lo estudiado en un día, o una explicación guardada
   const ctx = Array.isArray(body.ctx) ? body.ctx.slice(0, 12) : [];
-  let restante = 230000;
+  let restante = groqKey ? 90000 : 230000; // Groq gratis admite menos texto por petición
   for (let i = 0; i < ctx.length; i++) {
     const c = ctx[i];
     let txt = "";
@@ -139,5 +174,10 @@ Deno.serve(async (req) => {
   }
 
   const maxTokens = Math.min(Math.max(Number(body.max_tokens) || 12000, 500), 24000);
-  return json(await gemini(key, prompt, images, !!body.json, maxTokens));
+  const asJson = !!body.json;
+  if (groqKey) {
+    const r = await groq(groqKey, prompt, images, asJson, maxTokens);
+    if (!r.error || !key) return json(r);
+  }
+  return json(await gemini(key, prompt, images, asJson, maxTokens));
 });
