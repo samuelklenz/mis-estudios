@@ -109,3 +109,5 @@ drop policy if exists "estudio fotos propias" on storage.objects;
 create policy "estudio fotos propias" on storage.objects for all to authenticated
   using (bucket_id = 'estudio-fotos' and (storage.foldername(name))[1] = (select auth.uid())::text)
   with check (bucket_id = 'estudio-fotos' and (storage.foldername(name))[1] = (select auth.uid())::text);
+
+grant select, insert, update, delete on public.estudio_asignaturas, public.estudio_temas, public.estudio_fotos, public.estudio_explicaciones, public.estudio_plan, public.estudio_tests to authenticated;

@@ -4,6 +4,7 @@ const SUPABASE_URL = 'https://wzftwyqpwjmfumaypank.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_7kuC7WE3RB4gl6xQU2rvQw_S6IvVXsh'; // clave pública (es segura en el navegador)
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const BUCKET = 'estudio-fotos';
+window.MisEstudios = { sb }; // para diagnosticar desde la consola
 
 /* ---------- utilidades ---------- */
 const $ = s => document.querySelector(s);
