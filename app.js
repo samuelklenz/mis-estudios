@@ -4,7 +4,6 @@ const SUPABASE_URL = 'https://wzftwyqpwjmfumaypank.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_7kuC7WE3RB4gl6xQU2rvQw_S6IvVXsh'; // clave pública (es segura en el navegador)
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const BUCKET = 'estudio-fotos';
-window.MisEstudios = { sb }; // para diagnosticar desde la consola
 
 /* ---------- utilidades ---------- */
 const $ = s => document.querySelector(s);
@@ -123,9 +122,15 @@ function pickFiles(modo) {
 
 /* ---------- IA ---------- */
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-async function ai(prompt, { images = [], json = false, max = 12000 } = {}) {
+// Las fotos (rutas) y los apuntes (ctx) los lee la función en el servidor: las peticiones son pequeñas.
+async function ai(prompt, { fotos = [], ctx = [], json = false, max = 12000 } = {}) {
   for (let intento = 0; intento < 3; intento++) {
-    const { data, error } = await sb.functions.invoke('estudio-ia', { body: { prompt, images, json, max_tokens: max } });
+    const r = await Promise.race([
+      sb.functions.invoke('estudio-ia', { body: { prompt, fotos, ctx, json, max_tokens: max } }),
+      sleep(145000).then(() => ({ timeout: true })),
+    ]);
+    if (r.timeout) { if (intento < 1) continue; throw { code: 'tiempo' }; }
+    const { data, error } = r;
     if (error) {
       let code = 'ia';
       try { const b = await error.context.json(); code = b.error || code; } catch {}
@@ -152,7 +157,11 @@ function aiErr(e) {
   toast(c === 'sin_clave' ? 'La IA todavía no está activada.' :
         c === 'limite' ? 'La IA gratuita ha llegado a su límite por ahora. Prueba en un rato.' :
         c === 'imagen_grande' ? 'Las fotos son demasiado grandes, prueba con menos.' :
-        c === 'sesion' ? 'Vuelve a iniciar sesión.' : 'No se pudo, prueba otra vez', 4500);
+        c === 'sesion' ? 'Vuelve a iniciar sesión.' : c === 'tiempo' ? 'La IA está tardando demasiado, prueba otra vez' : 'No se pudo, prueba otra vez', 4500);
+}
+// ¿Hay páginas ya leídas en estos temas?
+function hayApuntes(aid, temaIds) {
+  return S.fotos.some(f => f.asignatura_id === aid && f.estado === 'ok' && (!temaIds || temaIds.includes(f.tema_id)));
 }
 
 // Texto de los apuntes (lo que la IA leyó de las fotos), por temas
@@ -190,8 +199,7 @@ async function leerPendientes(ids) {
       n++;
       busy('Leyendo tus apuntes…', `Foto ${n} de ${cola.length}. La IA pasa la foto a texto para poder explicártela.`);
       try {
-        const b64 = await fetchB64(f.path);
-        const texto = await ai(P_TRANSCRIBIR, { images: [{ data: b64, mime: 'image/jpeg' }], max: 8000 });
+        const texto = await ai(P_TRANSCRIBIR, { fotos: [f.path], max: 8000 });
         await q(sb.from('estudio_fotos').update({ texto, estado: 'ok' }).eq('id', f.id));
         f.estado = 'ok';
       } catch (e) {
@@ -576,8 +584,8 @@ function formExplicar(aid, tid, modo) {
   };
 }
 const NIVEL = { normal: '', facil: '\nNIVEL: el estudiante va muy perdido. Explícalo desde cero, con palabras muy sencillas, frases cortas y más analogías; no des nada por sabido.', avanzado: '\nNIVEL: el estudiante quiere sacar nota alta. Profundiza, matiza, relaciona con otros conceptos y añade detalles que un profesor exigente valoraría.' };
-function promptExplicar({ modo, parte, nivel, apuntes, asig, temasTxt }) {
-  const cab = `Asignatura: ${asig}. Temas: ${temasTxt}.\n\nAPUNTES DEL ESTUDIANTE (transcritos de sus fotos):\n${apuntes}\n\n===============\n`;
+function promptExplicar({ modo, parte, nivel, asig, temasTxt }) {
+  const cab = `Asignatura: ${asig}. Temas: ${temasTxt}.\n\nAPUNTES DEL ESTUDIANTE (transcritos de sus fotos):\n{{CTX0}}\n\n===============\n`;
   if (modo === 'resumen') return cab + `Haz un RESUMEN DE ESTUDIO completo de estos apuntes, pensado para preparar el examen.
 Estructura:
 # (título corto)
@@ -622,15 +630,14 @@ async function explicar({ aid, tid, temaIds, modo, parte, nivel }) {
   const a = asigOf(aid);
   busy(modo === 'explicacion' ? 'Preparando tu explicación…' : 'Haciendo el resumen…', 'Leyendo tus apuntes. Puede tardar hasta un minuto.');
   try {
-    const apuntes = await apuntesDe(aid, temaIds);
-    if (!apuntes.trim()) { busy(false); toast('No hay apuntes leídos en esos temas. Sube fotos y espera a que se lean.', 4500); return; }
+    if (!hayApuntes(aid, temaIds)) { busy(false); toast('No hay apuntes leídos en esos temas. Sube fotos y espera a que se lean.', 4500); return; }
     const temasTxt = temaIds.map(id => temaOf(id)?.nombre).filter(Boolean).join(', ');
-    const texto = await ai(promptExplicar({ modo, parte, nivel, apuntes, asig: a.nombre, temasTxt }), { max: 16000 });
+    const texto = await ai(promptExplicar({ modo, parte, nivel, asig: a.nombre, temasTxt }), { ctx: [{ t: 'apuntes', aid, temas: temaIds }], max: 16000 });
     const pregunta = modo === 'resumen' ? 'Resumen: ' + (tid ? temaOf(tid).nombre : temaIds.length === temasDe(aid).length ? 'toda la asignatura' : temasTxt) : parte;
     const d = await q(sb.from('estudio_explicaciones').insert({ asignatura_id: aid, tema_id: tid || (temaIds.length === 1 ? temaIds[0] : null), tipo: modo, pregunta: pregunta.slice(0, 300), respuesta: texto }).select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at').single());
     S.expl.unshift(d);
     busy(false);
-    go('lector', { doc: { id: d.id, aid, tid, temaIds, tipo: modo, titulo: pregunta, md: texto, apuntes, fotos: [] } });
+    go('lector', { doc: { id: d.id, aid, tid, temaIds, tipo: modo, titulo: pregunta, md: texto, fotos: [] } });
   } catch (e) { busy(false); aiErr(e); }
 }
 
@@ -664,9 +671,8 @@ async function dudaDoc(pregunta, etiqueta) {
   const d = cur().doc;
   busy('Pensando la respuesta…', 'Un momento');
   try {
-    if (d.apuntes == null) d.apuntes = await apuntesDe(d.aid, d.temaIds || null).catch(() => '');
-    const prompt = `Asignatura: ${asigOf(d.aid)?.nombre || ''}.\n\nAPUNTES DEL ESTUDIANTE:\n${(d.apuntes || '(no disponibles)').slice(0, 150000)}\n\n===============\nLO QUE YA LE HAS EXPLICADO / RESUELTO:\n${d.md.slice(0, 40000)}\n\n===============\nNUEVA PETICIÓN DEL ESTUDIANTE: «${pregunta}»\n\nResponde solo a esa petición, muy claro y paso a paso, enlazando con lo que ya le explicaste. Empieza directamente con la respuesta (sin repetir la pregunta y sin título #). Usa ## para apartados si hace falta. Si es útil, termina con una mini pregunta para comprobar que lo ha entendido, con la respuesta oculta en <details><summary>Ver respuesta</summary>\n\n...\n\n</details>.`;
-    const r = await ai(prompt, { max: 10000 });
+    const prompt = `Asignatura: ${asigOf(d.aid)?.nombre || ''}.\n\nAPUNTES DEL ESTUDIANTE:\n{{CTX0}}\n\n===============\nLO QUE YA LE HAS EXPLICADO / RESUELTO:\n{{CTX1}}\n\n===============\nNUEVA PETICIÓN DEL ESTUDIANTE: «${pregunta}»\n\nResponde solo a esa petición, muy claro y paso a paso, enlazando con lo que ya le explicaste. Empieza directamente con la respuesta (sin repetir la pregunta y sin título #). Usa ## para apartados si hace falta. Si es útil, termina con una mini pregunta para comprobar que lo ha entendido, con la respuesta oculta en <details><summary>Ver respuesta</summary>\n\n...\n\n</details>.`;
+    const r = await ai(prompt, { ctx: [{ t: 'apuntes', aid: d.aid, temas: d.temaIds || null }, { t: 'expl', id: d.id }], max: 10000 });
     d.md += `\n\n<div class="q">❓ ${esc(etiqueta || pregunta)}</div>\n\n${r}`;
     await q(sb.from('estudio_explicaciones').update({ respuesta: d.md }).eq('id', d.id));
     busy(false); render();
@@ -712,11 +718,8 @@ async function ejercicio({ aid, tid, enun, sol, enunT, solT, nota, modo }) {
   try {
     const paths = [];
     for (const b of [...enun, ...sol]) paths.push(await upload(b, `${aid}/ejercicios`));
-    const images = [];
-    for (const b of [...enun, ...sol]) images.push({ data: await blobB64(b), mime: 'image/jpeg' });
-    const apuntes = await apuntesDe(aid, tid ? [tid] : null).catch(() => '');
     const quien = `${enun.length ? `Las ${enun.length === 1 ? 'primera imagen es' : 'primeras ' + enun.length + ' imágenes son'} el ENUNCIADO del ejercicio.` : ''}${sol.length ? ` Las ${sol.length === 1 ? 'última imagen es' : 'últimas ' + sol.length + ' imágenes son'} la SOLUCIÓN QUE HA HECHO EL ESTUDIANTE.` : ''}`;
-    let prompt = `Asignatura: ${a.nombre}${tid ? '. Tema: ' + temaOf(tid).nombre : ''}.\n\nAPUNTES DEL ESTUDIANTE (para resolver como lo enseña su profesor):\n${apuntes || '(no hay apuntes subidos; usa el método estándar)'}\n\n===============\n${quien}\n${enunT ? `ENUNCIADO (escrito): ${enunT}\n` : ''}${solT ? `SOLUCIÓN DEL ESTUDIANTE (escrita): ${solT}\n` : ''}${nota ? `COMENTARIO DEL ESTUDIANTE: ${nota}\n` : ''}\n`;
+    let prompt = `Asignatura: ${a.nombre}${tid ? '. Tema: ' + temaOf(tid).nombre : ''}.\n\nAPUNTES DEL ESTUDIANTE (para resolver como lo enseña su profesor; si está vacío, usa el método estándar):\n{{CTX0}}\n\n===============\n${quien}\n${enunT ? `ENUNCIADO (escrito): ${enunT}\n` : ''}${solT ? `SOLUCIÓN DEL ESTUDIANTE (escrita): ${solT}\n` : ''}${nota ? `COMENTARIO DEL ESTUDIANTE: ${nota}\n` : ''}\n`;
     if (modo === 'correccion') prompt += `CORRIGE la solución del estudiante como un profesor justo y que quiere que aprenda. Si hay varios ejercicios o apartados, corrígelos todos por separado.
 Estructura:
 # Corrección
@@ -749,11 +752,11 @@ solución paso a paso
 
 </details>
 Si no se lee bien alguna parte de las fotos, dilo.`;
-    const texto = await ai(prompt, { images, max: 16000 });
+    const texto = await ai(prompt, { fotos: paths, ctx: [{ t: 'apuntes', aid, temas: tid ? [tid] : null }], max: 16000 });
     const titulo = (texto.match(/^#\s+(.+)$/m)?.[1] || (modo === 'correccion' ? 'Ejercicio corregido' : 'Ejercicio explicado')).replace(/[*_`]/g, '').slice(0, 120);
     const d = await q(sb.from('estudio_explicaciones').insert({ asignatura_id: aid, tema_id: tid, tipo: modo, pregunta: titulo, respuesta: texto, fotos: paths }).select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at').single());
     S.expl.unshift(d); busy(false);
-    go('lector', { doc: { id: d.id, aid, tid, temaIds: tid ? [tid] : null, tipo: modo, titulo, md: texto, apuntes, fotos: paths } });
+    go('lector', { doc: { id: d.id, aid, tid, temaIds: tid ? [tid] : null, tipo: modo, titulo, md: texto, fotos: paths } });
   } catch (e) { busy(false); aiErr(e); }
 }
 
@@ -817,8 +820,8 @@ function abrirTarea(id) {
 }
 
 /* ================= TESTS ================= */
-function promptTest(ctx, n, enfoque) {
-  return `${ctx}\n\n===============\nCrea un TEST tipo test de ${n} preguntas para repasar. ${enfoque}
+function promptTest(cab, n, enfoque) {
+  return `${cab}\n\n===============\nCrea un TEST tipo test de ${n} preguntas para repasar. ${enfoque}
 Reglas:
 - Preguntas claras sobre lo importante (conceptos, definiciones, aplicación, casos prácticos), no detalles absurdos.
 - 4 opciones por pregunta, solo una correcta, y las incorrectas creíbles (errores típicos).
@@ -835,10 +838,11 @@ function barajar(pregs) {
     return { pregunta: String(p.pregunta), opciones: ops.map(x => x.o), correcta: ops.findIndex(x => x.ok), explicacion: String(p.explicacion || ''), tema: String(p.tema || '') };
   });
 }
-async function crearTest({ ctx, n, enfoque, tipo, aid, fecha, titulo }) {
+// cab: cabecera con marcadores {{CTX0}}, {{CTX1}}… ; ctx: de dónde sale cada uno
+async function crearTest({ cab, ctx, n, enfoque, tipo, aid, fecha, titulo }) {
   busy('Creando tu test…', `${n} preguntas sobre lo que has estudiado`);
   try {
-    const txt = await ai(promptTest(ctx, n, enfoque), { json: true, max: 14000 });
+    const txt = await ai(promptTest(cab, n, enfoque), { ctx, json: true, max: 14000 });
     const j = parseJSON(txt); const preguntas = barajar(j.preguntas || []);
     if (preguntas.length < 3) throw { code: 'ia' };
     const d = await q(sb.from('estudio_tests').insert({ tipo, asignatura_id: aid || null, fecha: fecha || hoyStr(), titulo: (titulo || j.titulo || 'Test').slice(0, 120), preguntas, total: null }).select().single());
@@ -848,54 +852,39 @@ async function crearTest({ ctx, n, enfoque, tipo, aid, fecha, titulo }) {
   } catch (e) { busy(false); if (e instanceof SyntaxError || e?.message === 'sin json') toast('La IA no hizo bien el test, prueba otra vez'); else aiErr(e); }
 }
 async function testDia(dia) {
-  busy('Mirando lo que estudiaste…');
-  try {
-    const ini = localDayStart(dia), fin = localDayStart(addDays(dia, 1));
-    const [f, x] = await Promise.all([
-      sb.from('estudio_fotos').select('asignatura_id,tema_id,texto').eq('estado', 'ok').gte('created_at', ini).lt('created_at', fin),
-      sb.from('estudio_explicaciones').select('asignatura_id,tema_id,tipo,pregunta,respuesta').gte('created_at', ini).lt('created_at', fin),
-    ]);
-    let ctx = '';
-    const temasHechos = new Set(S.plan.filter(p => p.hecho && esDeDia(p.hecho_at, dia) && p.tema_id).map(p => p.tema_id));
-    (f.data || []).forEach(r => temasHechos.delete(r.tema_id));
-    if (f.data?.length) ctx += 'APUNTES QUE HA SUBIDO Y ESTUDIADO:\n' + f.data.map(r => `[${asigOf(r.asignatura_id)?.nombre || ''} · ${temaOf(r.tema_id)?.nombre || ''}]\n${r.texto}`).join('\n\n');
-    if (x.data?.length) ctx += '\n\nRESÚMENES, EXPLICACIONES Y EJERCICIOS QUE HA TRABAJADO:\n' + x.data.map(r => `[${asigOf(r.asignatura_id)?.nombre || ''} · ${TIPOS[r.tipo]?.[1] || ''}: ${r.pregunta}]\n${r.respuesta.slice(0, 12000)}`).join('\n\n');
-    for (const tid of temasHechos) { const t = temaOf(tid); if (!t) continue; const ap = await apuntesDe(t.asignatura_id, [tid]); if (ap) ctx += `\n\nTEMA QUE HA REPASADO (${asigOf(t.asignatura_id)?.nombre}):` + ap; }
-    let enfoque = 'Las preguntas deben ser SOLO sobre lo que ha estudiado ese día.', titulo = 'Test del ' + fechaBonita(dia);
-    if (!ctx.trim()) {
-      // No hay actividad: repaso de los temas de hoy en el plan o de lo más reciente
-      const planHoy = S.plan.filter(p => p.fecha === dia && p.tema_id).map(p => p.tema_id);
-      const recientes = [...new Set(S.fotos.filter(f2 => f2.estado === 'ok').sort((a, b) => b.created_at.localeCompare(a.created_at)).map(f2 => f2.tema_id))].slice(0, 3);
-      const ids = [...new Set(planHoy.length ? planHoy : recientes)].filter(id => temaOf(id));
-      for (const tid of ids) { const t = temaOf(tid); ctx += `\n\n[${asigOf(t.asignatura_id)?.nombre}]` + await apuntesDe(t.asignatura_id, [tid]); }
-      enfoque = 'Es un test de repaso de estos temas.'; titulo = 'Test de repaso · ' + fechaCorta(dia);
-    }
-    busy(false);
-    if (!ctx.trim()) { toast('Aún no tienes apuntes leídos. Sube fotos de tus apuntes primero.', 4500); return; }
-    const aids = [...new Set((f.data || []).map(r => r.asignatura_id).concat((x.data || []).map(r => r.asignatura_id)))];
-    await crearTest({ ctx: ctx.slice(0, 200000), n: 10, enfoque, tipo: 'diario', aid: aids.length === 1 ? aids[0] : null, fecha: dia, titulo });
-  } catch (e) { busy(false); aiErr(e); }
+  const ini = localDayStart(dia), fin = localDayStart(addDays(dia, 1));
+  const huboHoy = S.fotos.some(f => f.estado === 'ok' && esDeDia(f.created_at, dia)) || S.expl.some(x => esDeDia(x.created_at, dia));
+  const temasHechos = [...new Set(S.plan.filter(p => p.hecho && esDeDia(p.hecho_at, dia) && p.tema_id && temaOf(p.tema_id)).map(p => p.tema_id))]
+    .filter(tid => !S.fotos.some(f => f.tema_id === tid && esDeDia(f.created_at, dia)) && hayApuntes(temaOf(tid).asignatura_id, [tid]));
+  let cab = '', ctx = [];
+  const ponApuntes = tid => { const t = temaOf(tid); cab += `\n\nTEMA (${asigOf(t.asignatura_id)?.nombre}):\n{{CTX${ctx.length}}}`; ctx.push({ t: 'apuntes', aid: t.asignatura_id, temas: [tid] }); };
+  let enfoque = 'Las preguntas deben ser SOLO sobre lo que ha estudiado ese día.', titulo = 'Test del ' + fechaBonita(dia);
+  if (huboHoy) { cab = 'LO QUE HA ESTUDIADO ESE DÍA:\n{{CTX0}}'; ctx.push({ t: 'dia', desde: ini, hasta: fin }); }
+  temasHechos.forEach(ponApuntes);
+  if (!ctx.length) {
+    // No hay actividad: repaso de los temas del plan de ese día o de lo más reciente
+    const planHoy = S.plan.filter(p => p.fecha === dia && p.tema_id).map(p => p.tema_id);
+    const recientes = [...new Set(S.fotos.filter(f => f.estado === 'ok').sort((a, b) => b.created_at.localeCompare(a.created_at)).map(f => f.tema_id))].slice(0, 3);
+    const ids = [...new Set(planHoy.concat(recientes))].filter(id => temaOf(id) && hayApuntes(temaOf(id).asignatura_id, [id])).slice(0, 3);
+    ids.forEach(ponApuntes);
+    enfoque = 'Es un test de repaso de estos temas.'; titulo = 'Test de repaso · ' + fechaCorta(dia);
+  }
+  if (!ctx.length) { toast('Aún no tienes apuntes leídos. Sube fotos de tus apuntes primero.', 4500); return; }
+  const aids = [...new Set(S.fotos.filter(f => esDeDia(f.created_at, dia)).map(f => f.asignatura_id).concat(S.expl.filter(x => esDeDia(x.created_at, dia)).map(x => x.asignatura_id)))];
+  await crearTest({ cab, ctx, n: 10, enfoque, tipo: 'diario', aid: aids.length === 1 ? aids[0] : null, fecha: dia, titulo });
 }
 async function testTema(aid, tid) {
-  busy('Leyendo el tema…');
-  try {
-    const ap = await apuntesDe(aid, [tid]); busy(false);
-    if (!ap.trim()) { toast('Este tema aún no tiene apuntes leídos'); return; }
-    await crearTest({ ctx: `Asignatura: ${asigOf(aid).nombre}\nAPUNTES:${ap}`, n: 10, enfoque: 'Cubre todo el tema.', tipo: 'tema', aid, titulo: 'Test · ' + temaOf(tid).nombre });
-  } catch (e) { busy(false); aiErr(e); }
+  if (!hayApuntes(aid, [tid])) { toast('Este tema aún no tiene apuntes leídos'); return; }
+  await crearTest({ cab: `Asignatura: ${asigOf(aid).nombre}\nAPUNTES:{{CTX0}}`, ctx: [{ t: 'apuntes', aid, temas: [tid] }], n: 10, enfoque: 'Cubre todo el tema.', tipo: 'tema', aid, titulo: 'Test · ' + temaOf(tid).nombre });
 }
 async function testSimulacro(aid) {
   const a = asigOf(aid);
-  busy('Leyendo toda la asignatura…');
-  try {
-    const ap = await apuntesDe(aid, null); busy(false);
-    if (!ap.trim()) { toast('Esta asignatura aún no tiene apuntes leídos'); return; }
-    await crearTest({ ctx: `Asignatura: ${a.nombre}\nAPUNTES:${ap}`, n: 20, enfoque: 'Es un SIMULACRO DE EXAMEN: reparte las preguntas entre todos los temas, con el nivel de un examen real.', tipo: 'simulacro', aid, titulo: 'Simulacro · ' + a.nombre });
-  } catch (e) { busy(false); aiErr(e); }
+  if (!hayApuntes(aid, null)) { toast('Esta asignatura aún no tiene apuntes leídos'); return; }
+  await crearTest({ cab: `Asignatura: ${a.nombre}\nAPUNTES:{{CTX0}}`, ctx: [{ t: 'apuntes', aid, temas: null }], n: 20, enfoque: 'Es un SIMULACRO DE EXAMEN: reparte las preguntas entre todos los temas, con el nivel de un examen real.', tipo: 'simulacro', aid, titulo: 'Simulacro · ' + a.nombre });
 }
 async function testDoc() {
   const d = cur().doc;
-  await crearTest({ ctx: `Asignatura: ${asigOf(d.aid)?.nombre || ''}\nCONTENIDO ESTUDIADO:\n${d.md.slice(0, 60000)}`, n: 6, enfoque: 'Sobre lo que se explica en este contenido.', tipo: 'tema', aid: d.aid, titulo: 'Test · ' + String(d.titulo || '').slice(0, 80) });
+  await crearTest({ cab: `Asignatura: ${asigOf(d.aid)?.nombre || ''}\nCONTENIDO ESTUDIADO:\n{{CTX0}}`, ctx: [{ t: 'expl', id: d.id }], n: 6, enfoque: 'Sobre lo que se explica en este contenido.', tipo: 'tema', aid: d.aid, titulo: 'Test · ' + String(d.titulo || '').slice(0, 80) });
 }
 async function abrirTest(id) {
   busy('Abriendo…');
@@ -957,13 +946,12 @@ async function explFallos() {
   busy('Preparando la explicación de tus fallos…');
   try {
     const lista = fallos.map(({ p, r }, i) => `${i + 1}. ${p.pregunta}\n   Respondió: ${r != null ? L[r] + ') ' + p.opciones[r] : 'nada'}\n   Correcta: ${L[p.correcta]}) ${p.opciones[p.correcta]}\n   (${p.explicacion})`).join('\n');
-    const ap = T.asignatura_id ? await apuntesDe(T.asignatura_id, null).catch(() => '') : '';
-    const texto = await ai(`${ap ? 'APUNTES DEL ESTUDIANTE:\n' + ap.slice(0, 120000) + '\n\n===============\n' : ''}El estudiante ha fallado estas preguntas en un test:\n${lista}\n\nExplícale los CONCEPTOS que hay detrás de sus fallos para que no vuelva a fallarlos. Agrupa los fallos por concepto.
-Estructura: # Repaso de tus fallos · por cada concepto: ## (concepto) → por qué se confundió (qué idea errónea tenía), la explicación clara y correcta, un ejemplo y un truco para recordarlo · al final ## ✅ Mini repaso: 3 preguntas con respuesta oculta en <details><summary>Ver respuesta</summary>\n\n...\n\n</details>.`, { max: 12000 });
+    const texto = await ai(`${T.asignatura_id ? 'APUNTES DEL ESTUDIANTE:\n{{CTX0}}\n\n===============\n' : ''}El estudiante ha fallado estas preguntas en un test:\n${lista}\n\nExplícale los CONCEPTOS que hay detrás de sus fallos para que no vuelva a fallarlos. Agrupa los fallos por concepto.
+Estructura: # Repaso de tus fallos · por cada concepto: ## (concepto) → por qué se confundió (qué idea errónea tenía), la explicación clara y correcta, un ejemplo y un truco para recordarlo · al final ## ✅ Mini repaso: 3 preguntas con respuesta oculta en <details><summary>Ver respuesta</summary>\n\n...\n\n</details>.`, { ctx: T.asignatura_id ? [{ t: 'apuntes', aid: T.asignatura_id, temas: null }] : [], max: 12000 });
     const aid = T.asignatura_id || S.asigs[0]?.id;
     const d = await q(sb.from('estudio_explicaciones').insert({ asignatura_id: aid, tipo: 'explicacion', pregunta: 'Mis fallos · ' + (T.titulo || 'test'), respuesta: texto }).select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at').single());
     S.expl.unshift(d); busy(false);
-    go('lector', { doc: { id: d.id, aid, tid: null, temaIds: null, tipo: 'explicacion', titulo: d.pregunta, md: texto, apuntes: ap || null, fotos: [] } });
+    go('lector', { doc: { id: d.id, aid, tid: null, temaIds: null, tipo: 'explicacion', titulo: d.pregunta, md: texto, fotos: [] } });
   } catch (e) { busy(false); aiErr(e); }
 }
 
