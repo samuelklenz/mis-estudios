@@ -1,0 +1,17 @@
+{
+  "id": "/",
+  "name": "Mis Estudios",
+  "short_name": "Mis Estudios",
+  "description": "Tus apuntes, explicados. Plan hasta el examen y test diario.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f3ec",
+  "theme_color": "#3b4cca",
+  "lang": "es",
+  "icons": [
+    { "src": "img/logo-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "img/logo-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "img/logo-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "scope": "/"
+}
