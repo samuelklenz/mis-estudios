@@ -555,8 +555,8 @@ async function leerDocumento(file, maxPaginasFoto = 30) {
   if (n.endsWith('.docx')) {
     await cargaScript('https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js');
     const buf = await file.arrayBuffer();
-    const r = window.mammoth.convertToMarkdown ? await window.mammoth.convertToMarkdown({ arrayBuffer: buf }) : await window.mammoth.extractRawText({ arrayBuffer: buf });
-    return { texto: r.value.replace(/__(.+?)__/g, '**$1**') };
+    const r = await window.mammoth.extractRawText({ arrayBuffer: buf });
+    return { texto: r.value.replace(/\n{3,}/g, '\n\n') };
   }
   if (n.endsWith('.pptx')) {
     await cargaScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
