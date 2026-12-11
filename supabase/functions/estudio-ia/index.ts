@@ -1,6 +1,6 @@
 // Función de IA de Mis Estudios: pasar fotos de apuntes a texto, resúmenes,
 // explicaciones, ejercicios (explicar y corregir) y tests.
-// IA gratis: Ollama Cloud (OLLAMA_API_KEY), Groq (GROQ_API_KEY) o Google Gemini (GEMINI_API_KEY).
+// IA gratis: Groq (GROQ_API_KEY); también admite Ollama Cloud (OLLAMA_API_KEY) y Google Gemini (GEMINI_API_KEY).
 //
 // La app envía peticiones pequeñas: las fotos y los apuntes los lee esta función
 // directamente de Supabase (con la sesión del usuario, así solo ve lo suyo).
@@ -61,15 +61,30 @@ async function gemini(key: string, prompt: string, images: Img[], asJson: boolea
 }
 
 // Groq (plan gratis, sin tarjeta): se usa si existe el secreto GROQ_API_KEY.
+// Pregunta a Groq qué modelos hay (la lista cambia a menudo).
+let groqLista: string[] | null = null;
+async function groqModelos(key: string) {
+  if (groqLista) return groqLista;
+  const r = await fetch("https://api.groq.com/openai/v1/models", { headers: { Authorization: `Bearer ${key}` } });
+  const d = r.ok ? await r.json() : { data: [] };
+  groqLista = (d.data || []).filter((m: { active?: boolean }) => m.active !== false).map((m: { id: string }) => m.id);
+  console.log("Groq modelos:", groqLista!.join(", "));
+  return groqLista!;
+}
 async function groq(key: string, prompt: string, images: Img[], asJson: boolean, maxTokens: number) {
   const conFotos = images.length > 0;
-  const modelos = conFotos
-    ? [Deno.env.get("ESTUDIO_GROQ_MODELO_FOTOS"), "meta-llama/llama-4-scout-17b-16e-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct"]
-    : [Deno.env.get("ESTUDIO_GROQ_MODELO"), "openai/gpt-oss-120b", "llama-3.3-70b-versatile", "meta-llama/llama-4-scout-17b-16e-instruct"];
+  const todos = await groqModelos(key);
+  const noChat = /whisper|tts|guard|prompt-guard|orpheus|playai|compound/i;
+  const preferidos = conFotos
+    ? [Deno.env.get("ESTUDIO_GROQ_MODELO_FOTOS"), "qwen3-vl", "llama-4", "maverick", "scout", "vision", "vl", "qwen3.", "gemma", "kimi", "qwen"]
+    : [Deno.env.get("ESTUDIO_GROQ_MODELO"), "gpt-oss-120b", "kimi-k2", "qwen3", "llama-3.3-70b", "gpt-oss", "llama"];
+  const orden: string[] = [];
+  for (const p of preferidos.filter(Boolean) as string[]) for (const m of todos) if (m.includes(p) && !noChat.test(m) && !orden.includes(m)) orden.push(m);
+  for (const m of todos) if (!noChat.test(m) && !orden.includes(m)) orden.push(m); // si no ve fotos, Groq responde 400 y se prueba el siguiente
   const content: unknown[] = images.slice(0, 5).map((im) => ({ type: "image_url", image_url: { url: `data:${im.mime};base64,${im.data}` } }));
   content.push({ type: "text", text: prompt });
   let last = 0;
-  for (const m of modelos.filter(Boolean) as string[]) {
+  for (const m of orden.slice(0, 6)) {
     const body: Record<string, unknown> = {
       model: m, temperature: asJson ? 0.4 : 0.6, max_completion_tokens: Math.min(maxTokens, conFotos ? 8000 : 16000),
       messages: [{ role: "system", content: SISTEMA }, { role: "user", content: conFotos ? content : prompt }],
@@ -86,8 +101,7 @@ async function groq(key: string, prompt: string, images: Img[], asJson: boolean,
       continue;
     }
     console.error("Groq", m, r.status, (await r.text()).slice(0, 400));
-    if ([400, 404, 413, 429, 500, 503].includes(r.status)) continue;
-    break;
+    if (r.status === 401) break;
   }
   return { error: last === 429 ? "limite" : last === 401 || last === 403 ? "clave_mala" : "ia" };
 }
@@ -155,13 +169,13 @@ async function apuntes(sb: SupabaseClient, aid: string, temaIds: string[] | null
   const { data: temas } = await tq;
   if (!temas?.length) return "";
   temas.sort((a, b) => a.orden - b.orden || a.created_at.localeCompare(b.created_at));
-  const { data: fotos } = await sb.from("estudio_fotos").select("tema_id,texto,orden,created_at").in("tema_id", temas.map((t) => t.id)).eq("estado", "ok");
+  const { data: fotos } = await sb.from("estudio_fotos").select("tema_id,texto,orden,created_at,tipo,nombre").in("tema_id", temas.map((t) => t.id)).eq("estado", "ok");
   let out = "";
   for (const t of temas) {
     const fs = (fotos || []).filter((f) => f.tema_id === t.id && f.texto.trim()).sort((a, b) => a.orden - b.orden || a.created_at.localeCompare(b.created_at));
     if (!fs.length) continue;
     out += `\n\n=============== TEMA: ${t.nombre} ===============\n`;
-    fs.forEach((f, i) => { out += `\n--- Página ${i + 1} ---\n${f.texto.trim()}\n`; });
+    fs.forEach((f, i) => { out += f.tipo === "documento" ? `\n--- Documento: ${f.nombre} ---\n${f.texto.trim()}\n` : `\n--- Página ${i + 1} ---\n${f.texto.trim()}\n`; });
   }
   return out;
 }
@@ -235,8 +249,8 @@ Deno.serve(async (req) => {
   const asJson = !!body.json;
   // Se prueba cada IA que tenga clave, por orden, hasta que una responda
   let r: { text?: string; error?: string } = { error: "sin_clave" };
-  if (ollamaKey) { r = await ollama(ollamaKey, prompt, images, asJson); if (!r.error) return json(r); }
   if (groqKey) { r = await groq(groqKey, prompt, images, asJson, maxTokens); if (!r.error) return json(r); }
-  if (key) { r = await gemini(key, prompt, images, asJson, maxTokens); }
+  if (ollamaKey) { const o = await ollama(ollamaKey, prompt, images, asJson); if (!o.error) return json(o); if (!groqKey) r = o; }
+  if (key) { const g = await gemini(key, prompt, images, asJson, maxTokens); if (!g.error || (!groqKey && !ollamaKey)) r = g; }
   return json(r);
 });

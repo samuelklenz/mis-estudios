@@ -111,3 +111,8 @@ create policy "estudio fotos propias" on storage.objects for all to authenticate
   with check (bucket_id = 'estudio-fotos' and (storage.foldername(name))[1] = (select auth.uid())::text);
 
 grant select, insert, update, delete on public.estudio_asignaturas, public.estudio_temas, public.estudio_fotos, public.estudio_explicaciones, public.estudio_plan, public.estudio_tests to authenticated;
+
+-- Documentos (PDF, Word, PowerPoint, texto) junto a las fotos de apuntes
+alter table public.estudio_fotos add column if not exists tipo text not null default 'foto' check (tipo in ('foto','documento'));
+alter table public.estudio_fotos add column if not exists nombre text not null default '';
+update storage.buckets set file_size_limit = 26214400, allowed_mime_types = null where id = 'estudio-fotos';

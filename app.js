@@ -62,7 +62,7 @@ async function loadAll() {
   const r = await Promise.all([
     sb.from('estudio_asignaturas').select('*').order('created_at'),
     sb.from('estudio_temas').select('*').order('orden'),
-    sb.from('estudio_fotos').select('id,asignatura_id,tema_id,path,estado,orden,created_at').order('created_at'),
+    sb.from('estudio_fotos').select('id,asignatura_id,tema_id,path,estado,orden,created_at,tipo,nombre').order('created_at'),
     sb.from('estudio_plan').select('*').order('fecha'),
     sb.from('estudio_tests').select('id,fecha,tipo,asignatura_id,titulo,aciertos,total,created_at').order('created_at', { ascending: false }).limit(150),
     sb.from('estudio_explicaciones').select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at').order('created_at', { ascending: false }).limit(400),
@@ -168,14 +168,14 @@ function hayApuntes(aid, temaIds) {
 async function apuntesDe(aid, temaIds) {
   const temas = temasDe(aid).filter(t => !temaIds || temaIds.includes(t.id));
   if (!temas.length) return '';
-  const { data, error } = await sb.from('estudio_fotos').select('tema_id,texto,orden,created_at').in('tema_id', temas.map(t => t.id)).eq('estado', 'ok');
+  const { data, error } = await sb.from('estudio_fotos').select('tema_id,texto,orden,created_at,tipo,nombre').in('tema_id', temas.map(t => t.id)).eq('estado', 'ok');
   if (error) throw { code: 'red' };
   let out = '';
   for (const t of temas) {
     const fs = data.filter(f => f.tema_id === t.id && f.texto.trim()).sort((a, b) => a.orden - b.orden || a.created_at.localeCompare(b.created_at));
     if (!fs.length) continue;
     out += `\n\n=============== TEMA: ${t.nombre} ===============\n`;
-    fs.forEach((f, i) => { out += `\n--- Página ${i + 1} ---\n${f.texto.trim()}\n`; });
+    fs.forEach((f, i) => { out += f.tipo === 'documento' ? `\n--- Documento: ${f.nombre} ---\n${f.texto.trim()}\n` : `\n--- Página ${i + 1} ---\n${f.texto.trim()}\n`; });
   }
   return out.slice(0, 220000);
 }
@@ -193,7 +193,7 @@ let leyendo = false;
 async function leerPendientes(ids) {
   if (leyendo) return; leyendo = true;
   try {
-    const cola = S.fotos.filter(f => (ids ? ids.includes(f.id) : f.estado === 'pendiente'));
+    const cola = S.fotos.filter(f => f.tipo !== 'documento' && (ids ? ids.includes(f.id) : f.estado === 'pendiente'));
     let n = 0;
     for (const f of cola) {
       n++;
@@ -489,18 +489,21 @@ async function vTema(V, c) {
   V.innerHTML = `
     <div class="row" style="justify-content:space-between"><span class="chip" style="background:color-mix(in srgb,${esc(a.color)} 18%,transparent)">${esc(a.emoji)} ${esc(a.nombre)}</span>
       <button class="btn sm" data-act="editTema" data-id="${t.id}">✏️ Editar</button></div>
-    <h3 class="sec">📸 Fotos de los apuntes <span class="chip">${fs.length}</span></h3>
-    <div class="addph"><button class="btn p" data-act="addFotos" data-modo="cam">📷 Hacer foto</button><button class="btn" data-act="addFotos" data-modo="gal">🖼️ De la galería</button></div>
-    <div class="photos" id="phs" style="margin-top:12px">${fs.map((f, i) => `<button class="ph" data-act="verFoto" data-id="${f.id}"><img alt="Página ${i + 1}" data-path="${esc(f.path)}"><span class="n">${i + 1}</span>${f.estado === 'ok' ? '' : f.estado === 'error' ? '<i class="err">No leída · reintentar</i>' : '<i>Leyendo…</i>'}</button>`).join('')}</div>
-    ${fs.length ? '' : '<p class="mute">Sube las páginas en orden. La IA lee cada foto y la pasa a texto para poder resumirla y explicártela.</p>'}
-    ${fs.some(f => f.estado !== 'ok') && !leyendo ? `<button class="btn full" style="margin-top:10px" data-act="leer" data-id="${t.id}">🔁 Leer las fotos pendientes</button>` : ''}
+    <h3 class="sec">📸 Apuntes <span class="chip">${fs.length}</span></h3>
+    <div class="addph" style="grid-template-columns:1fr 1fr 1fr"><button class="btn p" data-act="addFotos" data-modo="cam">📷 Foto</button><button class="btn" data-act="addFotos" data-modo="gal">🖼️ Galería</button><button class="btn" data-act="addDocs">📄 Documento</button></div>
+    <p class="mute" style="margin:6px 0 0">Documentos: PDF, Word (.docx), PowerPoint (.pptx) o texto (.txt).</p>
+    <div class="photos" id="phs" style="margin-top:12px">${fs.map((f, i) => f.tipo === 'documento'
+      ? `<button class="ph doc" data-act="verFoto" data-id="${f.id}"><b>${iconoDoc(f.nombre)}</b><small>${esc(f.nombre)}</small><span class="n">${i + 1}</span>${f.estado === 'ok' ? '' : '<i class="err">Sin texto</i>'}</button>`
+      : `<button class="ph" data-act="verFoto" data-id="${f.id}"><img alt="Página ${i + 1}" data-path="${esc(f.path)}"><span class="n">${i + 1}</span>${f.estado === 'ok' ? '' : f.estado === 'error' ? '<i class="err">No leída · reintentar</i>' : '<i>Leyendo…</i>'}</button>`).join('')}</div>
+    ${fs.length ? '' : '<p class="mute">Sube las páginas en orden. La IA lee cada foto o documento y lo pasa a texto para poder resumirlo y explicártelo.</p>'}
+    ${fs.some(f => f.estado !== 'ok' && f.tipo !== 'documento') && !leyendo ? `<button class="btn full" style="margin-top:10px" data-act="leer" data-id="${t.id}">🔁 Leer las fotos pendientes</button>` : ''}
     <h3 class="sec">✨ Estudiar este tema</h3>
     <div class="acts">
       <button class="act big" data-act="explicar" data-modo="explicacion" data-asig="${a.id}" data-tema="${t.id}"><b>🧠</b><strong>Explícame una parte</strong><span>Dime qué no entiendes y te lo explico paso a paso, con ejemplos</span></button>
       <button class="act" data-act="explicar" data-modo="resumen" data-asig="${a.id}" data-tema="${t.id}"><b>📄</b><strong>Resumen del tema</strong><span>Lo importante, ordenado</span></button>
       <button class="act" data-act="explicar" data-modo="resumen_parte" data-asig="${a.id}" data-tema="${t.id}"><b>✂️</b><strong>Resumir una parte</strong><span>Solo lo que tú pidas</span></button>
       <button class="act" data-act="testTema" data-asig="${a.id}" data-tema="${t.id}"><b>📝</b><strong>Test del tema</strong><span>10 preguntas tipo test</span></button>
-      <button class="act" data-act="verTexto" data-id="${t.id}"><b>🔤</b><strong>Texto leído</strong><span>${ok} de ${fs.length} páginas leídas</span></button>
+      <button class="act" data-act="verTexto" data-id="${t.id}"><b>🔤</b><strong>Texto leído</strong><span>${ok} de ${fs.length} leídos</span></button>
     </div>`;
   const imgs = [...V.querySelectorAll('img[data-path]')];
   if (imgs.length) { const u = await urls(imgs.map(i => i.dataset.path)); imgs.forEach(i => i.src = u[i.dataset.path]); }
@@ -514,7 +517,7 @@ async function addFotos(tid, modo) {
       n++; busy('Subiendo fotos…', `Foto ${n} de ${files.length}`);
       const blob = await compress(f);
       const path = await upload(blob, `${t.asignatura_id}/${tid}`);
-      const d = await q(sb.from('estudio_fotos').insert({ asignatura_id: t.asignatura_id, tema_id: tid, path, orden: orden++ }).select('id,asignatura_id,tema_id,path,estado,orden,created_at').single());
+      const d = await q(sb.from('estudio_fotos').insert({ asignatura_id: t.asignatura_id, tema_id: tid, path, orden: orden++ }).select('id,asignatura_id,tema_id,path,estado,orden,created_at,tipo,nombre').single());
       S.fotos.push(d); nuevos.push(d.id);
     }
   } catch (e) { busy(false); render(); return; }
@@ -522,8 +525,138 @@ async function addFotos(tid, modo) {
   await leerPendientes(nuevos);
   if (modo === 'cam') toast('¿Más páginas? Pulsa otra vez «Hacer foto»');
 }
+/* ---------- documentos: PDF, Word, PowerPoint y texto ---------- */
+const iconoDoc = n => /\.pdf$/i.test(n) ? '📕' : /\.docx?$/i.test(n) ? '📘' : /\.pptx?$/i.test(n) ? '📙' : '📄';
+const ACEPTA_DOCS = '.pdf,.docx,.pptx,.txt,.md,application/pdf,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation';
+function pickDocs(multiple = true) {
+  return new Promise(res => {
+    const inp = document.createElement('input');
+    inp.type = 'file'; inp.accept = ACEPTA_DOCS; inp.multiple = multiple;
+    inp.onchange = () => res([...inp.files]);
+    inp.click();
+  });
+}
+const cargado = {};
+function cargaScript(url) {
+  return cargado[url] ||= new Promise((res, rej) => { const s = document.createElement('script'); s.src = url; s.onload = res; s.onerror = () => rej(new Error('No se pudo cargar ' + url)); document.head.appendChild(s); });
+}
+let pdfjs = null;
+async function pdfLib() {
+  if (!pdfjs) {
+    pdfjs = await import('https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs');
+    pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs';
+  }
+  return pdfjs;
+}
+// Devuelve { texto } o, si es un PDF escaneado (sin texto), { paginas: [imágenes] }
+async function leerDocumento(file, maxPaginasFoto = 30) {
+  const n = file.name.toLowerCase();
+  if (/\.(txt|md)$/.test(n) || file.type.startsWith('text/')) return { texto: await file.text() };
+  if (n.endsWith('.docx')) {
+    await cargaScript('https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js');
+    const buf = await file.arrayBuffer();
+    const r = window.mammoth.convertToMarkdown ? await window.mammoth.convertToMarkdown({ arrayBuffer: buf }) : await window.mammoth.extractRawText({ arrayBuffer: buf });
+    return { texto: r.value.replace(/__(.+?)__/g, '**$1**') };
+  }
+  if (n.endsWith('.pptx')) {
+    await cargaScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js');
+    const zip = await window.JSZip.loadAsync(await file.arrayBuffer());
+    const slides = Object.keys(zip.files).filter(k => /^ppt\/slides\/slide\d+\.xml$/.test(k)).sort((a, b) => +a.match(/\d+/)[0] - +b.match(/\d+/)[0]);
+    let out = '';
+    for (const [i, k] of slides.entries()) {
+      const xml = new DOMParser().parseFromString(await zip.file(k).async('string'), 'application/xml');
+      const parrafos = [...xml.getElementsByTagName('a:p')].map(p => [...p.getElementsByTagName('a:t')].map(t => t.textContent).join('')).filter(x => x.trim());
+      const notas = zip.file(`ppt/notesSlides/notesSlide${i + 1}.xml`);
+      let nt = '';
+      if (notas) { const nx = new DOMParser().parseFromString(await notas.async('string'), 'application/xml'); nt = [...nx.getElementsByTagName('a:t')].map(t => t.textContent).join(' ').trim(); }
+      out += `\n## Diapositiva ${i + 1}\n` + parrafos.map(p => '- ' + p).join('\n') + (nt && !/^\d+$/.test(nt) ? `\n\n> Notas: ${nt}` : '') + '\n';
+    }
+    return { texto: out };
+  }
+  if (n.endsWith('.pdf') || file.type === 'application/pdf') {
+    const lib = await pdfLib();
+    const pdf = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+    let out = '', chars = 0;
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const page = await pdf.getPage(p);
+      const tc = await page.getTextContent();
+      const t = tc.items.map(it => (it.str || '') + (it.hasEOL ? '\n' : ' ')).join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+      chars += t.length; out += `\n--- Página ${p} ---\n${t}\n`;
+      $('#busyS').textContent = `Leyendo página ${p} de ${pdf.numPages}…`;
+    }
+    if (chars / pdf.numPages >= 40) return { texto: out };
+    // PDF escaneado: se convierte cada página en imagen para que la IA la lea como una foto
+    const paginas = [];
+    for (let p = 1; p <= Math.min(pdf.numPages, maxPaginasFoto); p++) {
+      $('#busyS').textContent = `PDF escaneado: preparando página ${p} de ${Math.min(pdf.numPages, maxPaginasFoto)}…`;
+      const page = await pdf.getPage(p);
+      const v1 = page.getViewport({ scale: 1 }), k = Math.min(2.5, 1600 / Math.max(v1.width, v1.height));
+      const vp = page.getViewport({ scale: k });
+      const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: g, viewport: vp }).promise;
+      paginas.push(await new Promise(r => c.toBlob(r, 'image/jpeg', 0.82)));
+    }
+    if (pdf.numPages > maxPaginasFoto) toast(`El PDF es escaneado y tiene ${pdf.numPages} páginas: se han subido las ${maxPaginasFoto} primeras.`, 5000);
+    return { paginas };
+  }
+  throw new Error('formato');
+}
+async function addDocs(tid) {
+  const files = await pickDocs(); if (!files.length) return;
+  const t = temaOf(tid); const fotosNuevas = [];
+  let orden = Math.max(0, ...fotosDe(tid).map(f => f.orden)) + 1, n = 0;
+  try {
+    for (const file of files) {
+      n++; busy('Leyendo documento…', `${file.name} (${n} de ${files.length})`);
+      if (file.size > 25 * 1024 * 1024) { toast(`«${file.name}» es demasiado grande (máximo 25 MB)`); continue; }
+      let r;
+      try { r = await leerDocumento(file); }
+      catch (e) { toast(e.message === 'formato' ? `«${file.name}»: ese tipo de archivo no se puede leer. Usa PDF, Word (.docx), PowerPoint (.pptx) o .txt` : `No se pudo leer «${file.name}»`, 5000); continue; }
+      if (r.paginas) {
+        for (const [i, blob] of r.paginas.entries()) {
+          $('#busyS').textContent = `Subiendo página ${i + 1} de ${r.paginas.length}…`;
+          const path = await upload(blob, `${t.asignatura_id}/${tid}`);
+          const d = await q(sb.from('estudio_fotos').insert({ asignatura_id: t.asignatura_id, tema_id: tid, path, orden: orden++, nombre: `${file.name} · pág. ${i + 1}` }).select('id,asignatura_id,tema_id,path,estado,orden,created_at,tipo,nombre').single());
+          S.fotos.push(d); fotosNuevas.push(d.id);
+        }
+        continue;
+      }
+      const texto = (r.texto || '').trim().slice(0, 300000);
+      const ext = (file.name.match(/\.[a-z0-9]+$/i) || ['.bin'])[0].toLowerCase();
+      const path = `${user.id}/${t.asignatura_id}/${tid}/${uid()}${ext}`;
+      const up = await sb.storage.from(BUCKET).upload(path, file, { contentType: file.type || 'application/octet-stream' });
+      if (up.error) { toast('No se pudo subir el documento: ' + up.error.message); continue; }
+      const d = await q(sb.from('estudio_fotos').insert({ asignatura_id: t.asignatura_id, tema_id: tid, path, orden: orden++, tipo: 'documento', nombre: file.name.slice(0, 120), texto, estado: texto ? 'ok' : 'error' }).select('id,asignatura_id,tema_id,path,estado,orden,created_at,tipo,nombre').single());
+      S.fotos.push(d);
+      if (!texto) toast(`«${file.name}» no tiene texto que se pueda leer`, 4500);
+    }
+  } finally { busy(false); render(); }
+  if (fotosNuevas.length) await leerPendientes(fotosNuevas);
+  else toast('Documento añadido ✅');
+}
+async function verDoc(f) {
+  openModal(`<h3>${iconoDoc(f.nombre)} ${esc(f.nombre)}</h3>
+    <p class="mute" style="margin:0">${f.estado === 'ok' ? 'El texto de este documento ya se usa para tus resúmenes, explicaciones y tests.' : 'No se ha podido sacar texto de este documento.'}</p>
+    <button class="btn" id="dOpen">↗️ Abrir el documento</button>
+    ${f.estado === 'ok' ? '<button class="btn" id="dTxt">🔤 Ver / corregir el texto</button>' : ''}
+    <button class="btn ghost" id="dDel" style="color:var(--bad)">🗑️ Borrar documento</button>`);
+  $('#dOpen').onclick = async () => { const u = await urls([f.path]); if (u[f.path]) window.open(u[f.path], '_blank'); else toast('No se pudo abrir'); };
+  const dt = $('#dTxt'); if (dt) dt.onclick = async () => {
+    const { data } = await sb.from('estudio_fotos').select('texto').eq('id', f.id).single();
+    openModal(`<h3>Texto del documento</h3><p class="mute" style="margin:0">Puedes corregirlo o quitar lo que no sirva. Es lo que se usa para resumir y explicar.</p>
+      <textarea id="tTx" style="min-height:50vh;font-size:15px">${esc(data?.texto || '')}</textarea><button class="btn p" id="tOk">Guardar</button>`);
+    $('#tOk').onclick = async () => { await q(sb.from('estudio_fotos').update({ texto: $('#tTx').value }).eq('id', f.id)); closeModal(); toast('Texto guardado'); };
+  };
+  $('#dDel').onclick = async () => {
+    if (!confirmarSimple()) return;
+    await q(sb.from('estudio_fotos').delete().eq('id', f.id)); borrarArchivos([f.path]).catch(() => {});
+    S.fotos = S.fotos.filter(x => x.id !== f.id); closeModal(); render(); toast('Documento borrado');
+  };
+}
 async function verFoto(fid) {
   const f = S.fotos.find(x => x.id === fid); if (!f) return;
+  if (f.tipo === 'documento') return verDoc(f);
   const u = await urls([f.path]); const vw = $('#viewer');
   vw.innerHTML = `<img src="${esc(u[f.path])}" alt="Foto de apuntes"><div class="bar">
     <button class="btn" id="vC">✕ Cerrar</button>
@@ -687,19 +820,32 @@ function formEjer(aid) {
   openModal(`<h3>✏️ Ejercicio</h3>
     <label>¿De qué tema es? <select id="jTema"><option value="">No lo sé / toda la asignatura</option>${temas.map(t => `<option value="${t.id}">${esc(t.nombre)}</option>`).join('')}</select></label>
     <div class="stack" style="gap:8px"><b>1. El enunciado</b>
-      <div class="addph"><button class="btn" data-f="enun" data-m="cam">📷 Foto</button><button class="btn" data-f="enun" data-m="gal">🖼️ Galería</button></div>
+      <div class="addph" style="grid-template-columns:1fr 1fr 1fr"><button class="btn" data-f="enun" data-m="cam">📷 Foto</button><button class="btn" data-f="enun" data-m="gal">🖼️ Galería</button><button class="btn" data-f="enun" data-m="doc">📄 Documento</button></div>
       <div class="thumbs" id="jEnun"></div>
       <textarea id="jEnunT" placeholder="…o escríbelo aquí (opcional si has hecho foto)" style="min-height:70px"></textarea></div>
     <div class="stack" style="gap:8px"><b>2. Tu solución <span class="mute" style="font-weight:600">(solo si quieres que te la corrija)</span></b>
-      <div class="addph"><button class="btn" data-f="sol" data-m="cam">📷 Foto</button><button class="btn" data-f="sol" data-m="gal">🖼️ Galería</button></div>
+      <div class="addph" style="grid-template-columns:1fr 1fr 1fr"><button class="btn" data-f="sol" data-m="cam">📷 Foto</button><button class="btn" data-f="sol" data-m="gal">🖼️ Galería</button><button class="btn" data-f="sol" data-m="doc">📄 Documento</button></div>
       <div class="thumbs" id="jSol"></div>
       <textarea id="jSolT" placeholder="…o escribe tu solución aquí" style="min-height:70px"></textarea></div>
     <label>¿Algo más que quieras decirme? <input id="jNota" placeholder="Ej: no entiendo el apartado b"></label>
     <div class="row"><button class="btn p grow" id="jExp">🧠 Explícamelo</button><button class="btn hl grow" id="jCor">✅ Corrígemelo</button></div>`);
   $('#sheet').onclick = async e => {
     const b = e.target.closest('button[data-f]'); if (!b) return;
-    const files = await pickFiles(b.dataset.m); if (!files.length) return;
-    for (const f of files) { const blob = await compress(f); fotos[b.dataset.f].push(blob); }
+    if (b.dataset.m === 'doc') {
+      const docs = await pickDocs(false); if (!docs.length) return;
+      busy('Leyendo documento…', docs[0].name);
+      try {
+        const r = await leerDocumento(docs[0], 4);
+        if (r.paginas) fotos[b.dataset.f].push(...r.paginas);
+        else { const ta = $(b.dataset.f === 'enun' ? '#jEnunT' : '#jSolT'); ta.value = (ta.value ? ta.value + '\n\n' : '') + r.texto.trim().slice(0, 20000); toast('Texto del documento añadido'); }
+      } catch (err) { toast(err.message === 'formato' ? 'Usa PDF, Word (.docx), PowerPoint (.pptx) o .txt' : 'No se pudo leer el documento'); }
+      finally { busy(false); }
+      if (!fotos[b.dataset.f].length) return;
+    } else {
+      const files = await pickFiles(b.dataset.m); if (!files.length) return;
+      for (const f of files) { const blob = await compress(f); fotos[b.dataset.f].push(blob); }
+    }
+    if (fotos.enun.length + fotos.sol.length > 5) toast('La IA gratuita mira como mucho 5 imágenes por ejercicio', 4000);
     const box = $(b.dataset.f === 'enun' ? '#jEnun' : '#jSol');
     box.innerHTML = fotos[b.dataset.f].map(x => `<img src="${URL.createObjectURL(x)}" alt="">`).join('');
   };
@@ -1000,8 +1146,9 @@ const ACT = {
   editTema: el => { const t = temaOf(el.dataset.id); formTema(t.asignatura_id, t); },
   openTema: el => go('tema', { id: el.dataset.id }),
   addFotos: el => addFotos(cur().id, el.dataset.modo),
-  verFoto: el => { const f = S.fotos.find(x => x.id === el.dataset.id); if (f && f.estado === 'error') leerPendientes([f.id]); else verFoto(el.dataset.id); },
-  leer: el => leerPendientes(fotosDe(el.dataset.id).filter(f => f.estado !== 'ok').map(f => f.id)),
+  verFoto: el => { const f = S.fotos.find(x => x.id === el.dataset.id); if (f && f.estado === 'error' && f.tipo !== 'documento') leerPendientes([f.id]); else verFoto(el.dataset.id); },
+  addDocs: () => addDocs(cur().id),
+  leer: el => leerPendientes(fotosDe(el.dataset.id).filter(f => f.estado !== 'ok' && f.tipo !== 'documento').map(f => f.id)),
   verTexto: async el => {
     const t = temaOf(el.dataset.id); busy('Abriendo…');
     const tx = await apuntesDe(t.asignatura_id, [t.id]).catch(() => ''); busy(false);
