@@ -500,10 +500,11 @@ async function vTema(V, c) {
     <h3 class="sec">✨ Estudiar este tema</h3>
     <div class="acts">
       <button class="act big" data-act="explicar" data-modo="explicacion" data-asig="${a.id}" data-tema="${t.id}"><b>🧠</b><strong>Explícame una parte</strong><span>Dime qué no entiendes y te lo explico paso a paso, con ejemplos</span></button>
-      <button class="act" data-act="explicar" data-modo="resumen" data-asig="${a.id}" data-tema="${t.id}"><b>📄</b><strong>Resumen del tema</strong><span>Lo importante, ordenado</span></button>
+      <button class="act" data-act="explicar" data-modo="resumen" data-asig="${a.id}" data-tema="${t.id}"><b>📄</b><strong>Resumen del tema</strong><span>${resumenGuardado([t.id]) ? 'Ya hecho · ábrelo' : 'Lo importante, ordenado'}</span></button>
+      <button class="act" data-act="resumenSencillo" data-asig="${a.id}" data-tema="${t.id}"><b>🐣</b><strong>Resumen sencillo</strong><span>${(() => { const r = resumenGuardado([t.id]); return r && S.expl.some(x => x.origen_id === r.id) ? 'Ya hecho · ábrelo' : 'Lo mismo, pero muy fácil y con esquemas'; })()}</span></button>
       <button class="act" data-act="explicar" data-modo="resumen_parte" data-asig="${a.id}" data-tema="${t.id}"><b>✂️</b><strong>Resumir una parte</strong><span>Solo lo que tú pidas</span></button>
       <button class="act" data-act="testTema" data-asig="${a.id}" data-tema="${t.id}"><b>📝</b><strong>Test del tema</strong><span>10 preguntas tipo test</span></button>
-      <button class="act" data-act="verTexto" data-id="${t.id}"><b>🔤</b><strong>Texto leído</strong><span>${ok} de ${fs.length} leídos</span></button>
+      <button class="act" data-act="verTexto" data-id="${t.id}" style="grid-column:1/-1"><b>🔤</b><strong>Texto leído</strong><span>${ok} de ${fs.length} leídos</span></button>
     </div>`;
   const imgs = [...V.querySelectorAll('img[data-path]')];
   if (imgs.length) { const u = await urls(imgs.map(i => i.dataset.path)); imgs.forEach(i => i.src = u[i.dataset.path]); }
@@ -762,7 +763,7 @@ ${NIVEL[nivel] || ''}`;
 // Clave de un resumen: qué temas resume (siempre igual aunque cambie el orden)
 const claveResumen = temaIds => 'resumen:' + [...temaIds].sort().join(',');
 const resumenGuardado = temaIds => S.expl.find(x => x.clave === claveResumen(temaIds) && !x.origen_id);
-async function explicar({ aid, tid, temaIds, modo, parte, nivel, rehacer }) {
+async function explicar({ aid, tid, temaIds, modo, parte, nivel, rehacer, sinAbrir }) {
   const a = asigOf(aid);
   const clave = modo === 'resumen' ? claveResumen(temaIds) : null;
   const previo = clave ? resumenGuardado(temaIds) : null;
@@ -785,9 +786,10 @@ async function explicar({ aid, tid, temaIds, modo, parte, nivel, rehacer }) {
     S.expl.unshift(d);
     busy(false);
     const doc = { id: d.id, aid, tid, temaIds, tipo: modo, titulo: pregunta, md: texto, fotos: [], clave };
+    if (sinAbrir) return d;
     if (rehacer && cur().v === 'lector') { stack[stack.length - 1] = { v: 'lector', doc }; render(); window.scrollTo(0, 0); toast('Resumen rehecho ✅'); }
     else go('lector', { doc });
-  } catch (e) { busy(false); aiErr(e); }
+  } catch (e) { busy(false); aiErr(e); if (sinAbrir) throw e; }
 }
 
 /* ================= VISTA: LECTOR ================= */
@@ -860,11 +862,11 @@ async function dudaDoc(pregunta, etiqueta) {
 }
 
 // «Más sencillo»: crea una versión nueva y más fácil, la guarda aparte y la abre
-async function versionSencilla() {
-  const d = cur().doc;
+// doc: el texto normal; nueva = true abre la versión sencilla como pantalla nueva (desde el tema)
+async function versionSencilla(d = cur().doc, nueva = false) {
   if (d.origen) return;   // ya es la versión sencilla
   const hecha = S.expl.find(x => x.origen_id === d.id);
-  if (hecha) return cambiarA(hecha.id);
+  if (hecha) return nueva ? abrirExpl(hecha.id) : cambiarA(hecha.id);
   busy('Haciendo la versión más sencilla…', 'La guardo aparte para que tengas las dos');
   try {
     const prompt = `Asignatura: ${asigOf(d.aid)?.nombre || ''}.\n\nAPUNTES DEL ESTUDIANTE:\n{{CTX0}}\n\n===============\nTEXTO ORIGINAL (${(TIPOS[d.tipo] || ['', 'texto'])[1]}):\n{{CTX1}}\n\n===============\nReescribe el TEXTO ORIGINAL en una versión MUCHO MÁS SENCILLA, para alguien que va muy perdido:
@@ -883,10 +885,23 @@ Termina con:
     S.expl.unshift(n);
     busy(false);
     // Sale del texto normal y abre el sencillo (el normal sigue guardado en el Historial)
-    stack[stack.length - 1] = { v: 'lector', doc: { id: n.id, aid: d.aid, tid: d.tid, temaIds: d.temaIds, tipo: n.tipo, titulo, md: texto, fotos: d.fotos || [], sencilla: true, origen: d.id } };
-    render(); window.scrollTo(0, 0);
+    const docS = { id: n.id, aid: d.aid, tid: d.tid, temaIds: d.temaIds, tipo: n.tipo, titulo, md: texto, fotos: d.fotos || [], sencilla: true, origen: d.id };
+    if (nueva) go('lector', { doc: docS });
+    else { stack[stack.length - 1] = { v: 'lector', doc: docS }; render(); window.scrollTo(0, 0); }
     toast('Versión sencilla guardada ✅ La normal sigue en el Historial', 4000);
   } catch (e) { busy(false); aiErr(e); }
+}
+
+// Botón «Resumen sencillo» del tema: abre el guardado o, si no hay, lo crea (y el normal si tampoco existe)
+async function resumenSencilloTema(aid, tid) {
+  if (!hayApuntes(aid, [tid])) { toast('No hay apuntes leídos en este tema. Sube fotos o documentos primero.', 4500); return; }
+  let normal = resumenGuardado([tid]);
+  if (!normal) {
+    try { normal = await explicar({ aid, tid, temaIds: [tid], modo: 'resumen', nivel: 'normal', sinAbrir: true }); }
+    catch { return; }
+    if (!normal) return;
+  }
+  await versionSencilla(docDe({ ...normal, respuesta: '' }), true);
 }
 
 /* ---------- dibujos de esquemas (Mermaid) ---------- */
@@ -1262,6 +1277,7 @@ const ACT = {
     formExplicar(el.dataset.asig, tid, el.dataset.modo);
   },
   verNormal: () => cambiarA(cur().doc.origen),
+  resumenSencillo: el => resumenSencilloTema(el.dataset.asig, el.dataset.tema),
   rehacerResumen: () => {
     const d = cur().doc;
     openModal(`<h3>🔄 ¿Rehacer el resumen?</h3><p style="margin:0">Úsalo si has subido apuntes nuevos. Se escribirá de nuevo con todos tus apuntes y se borrará su versión sencilla (la podrás volver a pedir).</p>
