@@ -781,6 +781,7 @@ async function vLector(V, c) {
   V.innerHTML = `
     ${a ? `<span class="chip" style="background:color-mix(in srgb,${esc(a.color)} 18%,transparent);margin-bottom:10px">${esc(a.emoji)} ${esc(a.nombre)}${d.tid && temaOf(d.tid) ? ' · ' + esc(temaOf(d.tid).nombre) : ''}</span>` : ''}
     ${d.fotos && d.fotos.length ? `<div class="thumbs" id="lThumbs" style="margin:10px 0">${d.fotos.map(p => `<img data-path="${esc(p)}" alt="Foto del ejercicio" class="tap">`).join('')}</div>` : ''}
+    ${d.sencilla ? '<div class="chip ok" style="margin:0 0 10px">🐣 Versión sencilla · guardada en el Historial junto a la normal</div>' : ''}
     <article class="doc" id="lDoc">${md(d.md)}</article>
     ${d.id ? `<div class="docbar">
       <button class="btn p" data-act="duda">❓ Tengo una duda</button>
@@ -788,6 +789,7 @@ async function vLector(V, c) {
       <button class="btn" data-act="dudaFija" data-q="ejemplo">🔍 Otro ejemplo</button>
       <button class="btn" data-act="testDoc">📝 Test de esto</button>
     </div>` : ''}`;
+  pintaDiagramas($('#lDoc'));
   const ths = [...V.querySelectorAll('#lThumbs img')];
   if (ths.length) {
     const u = await urls(ths.map(i => i.dataset.path)); ths.forEach(i => { i.src = u[i.dataset.path]; i.onclick = () => { const vw = $('#viewer'); vw.innerHTML = `<img src="${esc(i.src)}" alt=""><div class="bar"><button class="btn" id="vC">✕ Cerrar</button></div>`; vw.classList.remove('hide'); history.pushState({ v: 1 }, ''); $('#vC').onclick = () => history.back(); }; });
@@ -800,17 +802,81 @@ async function abrirExpl(id) {
   if (error) { toast('No se pudo abrir'); return; }
   go('lector', { doc: { id: data.id, aid: data.asignatura_id, tid: data.tema_id, temaIds: data.tema_id ? [data.tema_id] : null, tipo: data.tipo, titulo: data.pregunta, md: data.respuesta, apuntes: null, fotos: data.fotos || [] } });
 }
+// Cómo dibujar esquemas que la app convierte en dibujos (Mermaid)
+const P_VISUAL = `COSAS VISIBLES (muy importante):
+- Usa emojis al principio de cada idea para que se vea de un vistazo.
+- Si hay pasos, un proceso, una clasificación o una relación entre cosas, DIBUJA un esquema con un bloque de código mermaid, así:
+\`\`\`mermaid
+flowchart TD
+  A["Primera idea"] --> B["Segunda idea"]
+  B --> C["Resultado"]
+\`\`\`
+  Reglas del esquema: empieza por "flowchart TD" o "flowchart LR"; pon SIEMPRE el texto de cada caja entre comillas dobles; textos cortos (máx. 6 palabras); sin paréntesis ni comillas dentro del texto; máximo 10 cajas.
+- Si comparas cosas, usa una tabla pequeña.
+- Pon un ejemplo de la vida diaria y, si es de cálculo o práctico, uno resuelto con números sencillos.
+- Destaca lo clave en **negrita**.`;
 async function dudaDoc(pregunta, etiqueta) {
   const d = cur().doc;
   busy('Pensando la respuesta…', 'Un momento');
   try {
-    const prompt = `Asignatura: ${asigOf(d.aid)?.nombre || ''}.\n\nAPUNTES DEL ESTUDIANTE:\n{{CTX0}}\n\n===============\nLO QUE YA LE HAS EXPLICADO / RESUELTO:\n{{CTX1}}\n\n===============\nNUEVA PETICIÓN DEL ESTUDIANTE: «${pregunta}»\n\nResponde solo a esa petición, muy claro y paso a paso, enlazando con lo que ya le explicaste. Empieza directamente con la respuesta (sin repetir la pregunta y sin título #). Usa ## para apartados si hace falta. Si es útil, termina con una mini pregunta para comprobar que lo ha entendido, con la respuesta oculta en <details><summary>Ver respuesta</summary>\n\n...\n\n</details>.`;
+    const prompt = `Asignatura: ${asigOf(d.aid)?.nombre || ''}.\n\nAPUNTES DEL ESTUDIANTE:\n{{CTX0}}\n\n===============\nLO QUE YA LE HAS EXPLICADO / RESUELTO:\n{{CTX1}}\n\n===============\nNUEVA DUDA DEL ESTUDIANTE: «${pregunta}»\n\nResuélvesela de la forma MÁS FÁCIL POSIBLE, como si se lo explicaras a alguien que no sabe nada del tema: frases cortas, palabras sencillas, sin tecnicismos (y si usas uno, explícalo en la misma frase). Ve paso a paso y enlaza con lo que ya le explicaste. Empieza directamente con la respuesta (sin repetir la pregunta y sin título #); usa ### para apartados si hace falta.\n\n${P_VISUAL}\n\nTermina con:\n> 💡 **En una frase:** (la respuesta resumida en una sola frase fácil)\n\ny una mini pregunta para comprobar que lo ha entendido, con la respuesta oculta en <details><summary>Ver respuesta</summary>\n\n...\n\n</details>.`;
     const r = await ai(prompt, { ctx: [{ t: 'apuntes', aid: d.aid, temas: d.temaIds || null }, { t: 'expl', id: d.id }], max: 10000 });
     d.md += `\n\n<div class="q">❓ ${esc(etiqueta || pregunta)}</div>\n\n${r}`;
     await q(sb.from('estudio_explicaciones').update({ respuesta: d.md }).eq('id', d.id));
     busy(false); render();
     setTimeout(() => { const qs = document.querySelectorAll('#lDoc .q'); qs[qs.length - 1]?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 80);
   } catch (e) { busy(false); aiErr(e); }
+}
+
+// «Más sencillo»: crea una versión nueva y más fácil, la guarda aparte y la abre
+async function versionSencilla() {
+  const d = cur().doc;
+  busy('Haciendo la versión más sencilla…', 'La guardo aparte para que tengas las dos');
+  try {
+    const prompt = `Asignatura: ${asigOf(d.aid)?.nombre || ''}.\n\nAPUNTES DEL ESTUDIANTE:\n{{CTX0}}\n\n===============\nTEXTO ORIGINAL (${(TIPOS[d.tipo] || ['', 'texto'])[1]}):\n{{CTX1}}\n\n===============\nReescribe el TEXTO ORIGINAL en una versión MUCHO MÁS SENCILLA, para alguien que va muy perdido:
+- Que no falte ninguna idea importante del original, pero contada fácil: frases cortas, palabras de todos los días, sin tecnicismos (y los términos que tenga que saber para el examen, explícalos con palabras sencillas la primera vez).
+- Empieza con: # (título corto) y después > 🧒 **Explicado fácil:** (la idea general en 2-3 frases muy simples).
+- Organízalo en apartados ## cortos.
+
+${P_VISUAL}
+
+Termina con:
+## ✅ Lo que tienes que recordar
+(5-8 puntos muy cortos)`;
+    const texto = await ai(prompt, { ctx: [{ t: 'apuntes', aid: d.aid, temas: d.temaIds || null }, { t: 'expl', id: d.id }], max: 14000 });
+    const titulo = ('Versión sencilla · ' + String(d.titulo || '').replace(/^Versión sencilla · /, '')).slice(0, 300);
+    const n = await q(sb.from('estudio_explicaciones').insert({ asignatura_id: d.aid, tema_id: d.tid || null, tipo: d.tipo === 'resumen' || d.tipo === 'resumen_parte' ? d.tipo : 'explicacion', pregunta: titulo, respuesta: texto, fotos: d.fotos || [] }).select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at').single());
+    S.expl.unshift(n);
+    busy(false);
+    // Sale del texto normal y abre el sencillo (el normal sigue guardado en el Historial)
+    stack[stack.length - 1] = { v: 'lector', doc: { id: n.id, aid: d.aid, tid: d.tid, temaIds: d.temaIds, tipo: n.tipo, titulo, md: texto, fotos: d.fotos || [], sencilla: true } };
+    render(); window.scrollTo(0, 0);
+    toast('Versión sencilla guardada ✅ La normal sigue en el Historial', 4000);
+  } catch (e) { busy(false); aiErr(e); }
+}
+
+/* ---------- dibujos de esquemas (Mermaid) ---------- */
+let mermaidLib = null, nDiag = 0;
+async function pintaDiagramas(cont) {
+  const bloques = [...cont.querySelectorAll('pre > code.language-mermaid')];
+  if (!bloques.length) return;
+  try {
+    if (!mermaidLib) {
+      mermaidLib = (await import('https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs')).default;
+      const oscuro = matchMedia('(prefers-color-scheme: dark)').matches;
+      mermaidLib.initialize({ startOnLoad: false, securityLevel: 'strict', theme: oscuro ? 'dark' : 'base',
+        themeVariables: { primaryColor: '#eef0fb', primaryBorderColor: '#3b4cca', lineColor: '#3b4cca', fontFamily: 'Nunito, sans-serif', fontSize: '15px' } });
+    }
+  } catch { return; }
+  for (const code of bloques) {
+    const pre = code.parentElement;
+    const src = code.textContent.replace(/\[([^\]"]+)\]/g, (m, t) => `["${t.replace(/"/g, "'")}"]`);
+    try {
+      const { svg } = await mermaidLib.render('diag' + (++nDiag), src);
+      const div = document.createElement('div'); div.className = 'diagrama'; div.innerHTML = svg;
+      pre.replaceWith(div);
+    } catch { pre.remove(); document.getElementById('ddiag' + nDiag)?.remove(); }
+  }
 }
 
 /* ================= EJERCICIOS ================= */
@@ -1158,11 +1224,11 @@ const ACT = {
   explicar: el => formExplicar(el.dataset.asig, el.dataset.tema || null, el.dataset.modo),
   openExpl: el => abrirExpl(el.dataset.id),
   duda: () => {
-    openModal(`<h3>❓ ¿Qué no entiendes?</h3><textarea id="dQ" placeholder="Pregúntame lo que quieras sobre esto"></textarea><button class="btn p" id="dGo">Preguntar</button>`);
+    openModal(`<h3>❓ ¿Qué no entiendes?</h3><p class="mute" style="margin:0">Te lo explico lo más fácil posible, con esquemas, tablas y ejemplos de la vida diaria.</p><textarea id="dQ" placeholder="Ej: no entiendo qué es una dependencia transitiva"></textarea><button class="btn p" id="dGo">Preguntar</button>`);
     $('#dQ').focus(); $('#dGo').onclick = () => { const v = $('#dQ').value.trim(); if (!v) return; closeModal(); dudaDoc(v); };
   },
   dudaFija: el => el.dataset.q === 'sencillo'
-    ? dudaDoc('Explícamelo otra vez MUCHO más sencillo, como si tuviera 12 años, con una analogía de la vida diaria y sin tecnicismos (y luego conecta con los términos que tengo que usar en el examen).', 'Explícamelo más sencillo')
+    ? versionSencilla()
     : dudaDoc('Ponme OTRO ejemplo distinto, completo y resuelto paso a paso, tipo examen.', 'Otro ejemplo'),
   testDoc: () => testDoc(),
   newEjer: el => formEjer(el.dataset.asig),
