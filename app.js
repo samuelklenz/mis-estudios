@@ -65,7 +65,7 @@ async function loadAll() {
     sb.from('estudio_fotos').select('id,asignatura_id,tema_id,path,estado,orden,created_at,tipo,nombre').order('created_at'),
     sb.from('estudio_plan').select('*').order('fecha'),
     sb.from('estudio_tests').select('id,fecha,tipo,asignatura_id,titulo,aciertos,total,created_at').order('created_at', { ascending: false }).limit(150),
-    sb.from('estudio_explicaciones').select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at').order('created_at', { ascending: false }).limit(400),
+    sb.from('estudio_explicaciones').select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at,clave,origen_id').order('created_at', { ascending: false }).limit(400),
   ]);
   const err = r.find(x => x.error);
   if (err) { toast('Sin conexión: ' + err.error.message); return; }
@@ -759,18 +759,34 @@ respuesta
 </details>
 ${NIVEL[nivel] || ''}`;
 }
-async function explicar({ aid, tid, temaIds, modo, parte, nivel }) {
+// Clave de un resumen: qué temas resume (siempre igual aunque cambie el orden)
+const claveResumen = temaIds => 'resumen:' + [...temaIds].sort().join(',');
+const resumenGuardado = temaIds => S.expl.find(x => x.clave === claveResumen(temaIds) && !x.origen_id);
+async function explicar({ aid, tid, temaIds, modo, parte, nivel, rehacer }) {
   const a = asigOf(aid);
+  const clave = modo === 'resumen' ? claveResumen(temaIds) : null;
+  const previo = clave ? resumenGuardado(temaIds) : null;
+  if (previo && !rehacer) return abrirExpl(previo.id);   // ya está hecho: se abre el mismo
   busy(modo === 'explicacion' ? 'Preparando tu explicación…' : 'Haciendo el resumen…', 'Leyendo tus apuntes. Puede tardar hasta un minuto.');
   try {
     if (!hayApuntes(aid, temaIds)) { busy(false); toast('No hay apuntes leídos en esos temas. Sube fotos y espera a que se lean.', 4500); return; }
     const temasTxt = temaIds.map(id => temaOf(id)?.nombre).filter(Boolean).join(', ');
     const texto = await ai(promptExplicar({ modo, parte, nivel, asig: a.nombre, temasTxt }), { ctx: [{ t: 'apuntes', aid, temas: temaIds }], max: 16000 });
     const pregunta = modo === 'resumen' ? 'Resumen: ' + (tid ? temaOf(tid).nombre : temaIds.length === temasDe(aid).length ? 'toda la asignatura' : temasTxt) : parte;
-    const d = await q(sb.from('estudio_explicaciones').insert({ asignatura_id: aid, tema_id: tid || (temaIds.length === 1 ? temaIds[0] : null), tipo: modo, pregunta: pregunta.slice(0, 300), respuesta: texto }).select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at').single());
+    let d;
+    if (previo) {
+      // Rehacer: se reescribe el mismo resumen y se borra su versión sencilla (ya no vale)
+      d = await q(sb.from('estudio_explicaciones').update({ respuesta: texto, pregunta: pregunta.slice(0, 300) }).eq('id', previo.id).select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at,clave,origen_id').single());
+      await sb.from('estudio_explicaciones').delete().eq('origen_id', previo.id);
+      S.expl = S.expl.filter(x => x.origen_id !== previo.id && x.id !== previo.id);
+    } else {
+      d = await q(sb.from('estudio_explicaciones').insert({ asignatura_id: aid, tema_id: tid || (temaIds.length === 1 ? temaIds[0] : null), tipo: modo, pregunta: pregunta.slice(0, 300), respuesta: texto, clave }).select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at,clave,origen_id').single());
+    }
     S.expl.unshift(d);
     busy(false);
-    go('lector', { doc: { id: d.id, aid, tid, temaIds, tipo: modo, titulo: pregunta, md: texto, fotos: [] } });
+    const doc = { id: d.id, aid, tid, temaIds, tipo: modo, titulo: pregunta, md: texto, fotos: [], clave };
+    if (rehacer && cur().v === 'lector') { stack[stack.length - 1] = { v: 'lector', doc }; render(); window.scrollTo(0, 0); toast('Resumen rehecho ✅'); }
+    else go('lector', { doc });
   } catch (e) { busy(false); aiErr(e); }
 }
 
@@ -781,13 +797,14 @@ async function vLector(V, c) {
   V.innerHTML = `
     ${a ? `<span class="chip" style="background:color-mix(in srgb,${esc(a.color)} 18%,transparent);margin-bottom:10px">${esc(a.emoji)} ${esc(a.nombre)}${d.tid && temaOf(d.tid) ? ' · ' + esc(temaOf(d.tid).nombre) : ''}</span>` : ''}
     ${d.fotos && d.fotos.length ? `<div class="thumbs" id="lThumbs" style="margin:10px 0">${d.fotos.map(p => `<img data-path="${esc(p)}" alt="Foto del ejercicio" class="tap">`).join('')}</div>` : ''}
-    ${d.sencilla ? '<div class="chip ok" style="margin:0 0 10px">🐣 Versión sencilla · guardada en el Historial junto a la normal</div>' : ''}
+    ${d.sencilla ? '<div class="chip ok" style="margin:0 0 10px">🐣 Versión sencilla · guardada junto a la normal</div>' : ''}
     <article class="doc" id="lDoc">${md(d.md)}</article>
     ${d.id ? `<div class="docbar">
       <button class="btn p" data-act="duda">❓ Tengo una duda</button>
-      <button class="btn" data-act="dudaFija" data-q="sencillo">🐣 Más sencillo</button>
+      ${d.origen ? '<button class="btn" data-act="verNormal">📄 Ver la versión normal</button>' : `<button class="btn" data-act="dudaFija" data-q="sencillo">🐣 ${S.expl.some(x => x.origen_id === d.id) ? 'Ver la versión sencilla' : 'Más sencillo'}</button>`}
       <button class="btn" data-act="dudaFija" data-q="ejemplo">🔍 Otro ejemplo</button>
       <button class="btn" data-act="testDoc">📝 Test de esto</button>
+      ${d.clave && !d.origen ? '<button class="btn" data-act="rehacerResumen">🔄 Rehacer resumen</button>' : ''}
     </div>` : ''}`;
   pintaDiagramas($('#lDoc'));
   const ths = [...V.querySelectorAll('#lThumbs img')];
@@ -800,7 +817,21 @@ async function abrirExpl(id) {
   const { data, error } = await sb.from('estudio_explicaciones').select('*').eq('id', id).single();
   busy(false);
   if (error) { toast('No se pudo abrir'); return; }
-  go('lector', { doc: { id: data.id, aid: data.asignatura_id, tid: data.tema_id, temaIds: data.tema_id ? [data.tema_id] : null, tipo: data.tipo, titulo: data.pregunta, md: data.respuesta, apuntes: null, fotos: data.fotos || [] } });
+  go('lector', { doc: docDe(data) });
+}
+function docDe(r) {
+  const deClave = r.clave && r.clave.startsWith('resumen:') ? r.clave.slice(8).split(',').filter(Boolean) : null;
+  return { id: r.id, aid: r.asignatura_id, tid: r.tema_id, temaIds: deClave || (r.tema_id ? [r.tema_id] : null), tipo: r.tipo, titulo: r.pregunta, md: r.respuesta, fotos: r.fotos || [], clave: r.clave, origen: r.origen_id, sencilla: !!r.origen_id };
+}
+// Abre un texto guardado en lugar del que se está viendo (sin volver atrás)
+async function cambiarA(id, aviso) {
+  busy('Abriendo…');
+  const { data, error } = await sb.from('estudio_explicaciones').select('*').eq('id', id).single();
+  busy(false);
+  if (error) { toast('No se pudo abrir'); return; }
+  stack[stack.length - 1] = { v: 'lector', doc: docDe(data) };
+  render(); window.scrollTo(0, 0);
+  if (aviso) toast(aviso);
 }
 // Cómo dibujar esquemas que la app convierte en dibujos (Mermaid)
 const P_VISUAL = `COSAS VISIBLES (muy importante):
@@ -831,6 +862,9 @@ async function dudaDoc(pregunta, etiqueta) {
 // «Más sencillo»: crea una versión nueva y más fácil, la guarda aparte y la abre
 async function versionSencilla() {
   const d = cur().doc;
+  if (d.origen) return;   // ya es la versión sencilla
+  const hecha = S.expl.find(x => x.origen_id === d.id);
+  if (hecha) return cambiarA(hecha.id);
   busy('Haciendo la versión más sencilla…', 'La guardo aparte para que tengas las dos');
   try {
     const prompt = `Asignatura: ${asigOf(d.aid)?.nombre || ''}.\n\nAPUNTES DEL ESTUDIANTE:\n{{CTX0}}\n\n===============\nTEXTO ORIGINAL (${(TIPOS[d.tipo] || ['', 'texto'])[1]}):\n{{CTX1}}\n\n===============\nReescribe el TEXTO ORIGINAL en una versión MUCHO MÁS SENCILLA, para alguien que va muy perdido:
@@ -845,11 +879,11 @@ Termina con:
 (5-8 puntos muy cortos)`;
     const texto = await ai(prompt, { ctx: [{ t: 'apuntes', aid: d.aid, temas: d.temaIds || null }, { t: 'expl', id: d.id }], max: 14000 });
     const titulo = ('Versión sencilla · ' + String(d.titulo || '').replace(/^Versión sencilla · /, '')).slice(0, 300);
-    const n = await q(sb.from('estudio_explicaciones').insert({ asignatura_id: d.aid, tema_id: d.tid || null, tipo: d.tipo === 'resumen' || d.tipo === 'resumen_parte' ? d.tipo : 'explicacion', pregunta: titulo, respuesta: texto, fotos: d.fotos || [] }).select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at').single());
+    const n = await q(sb.from('estudio_explicaciones').insert({ asignatura_id: d.aid, tema_id: d.tid || null, tipo: d.tipo === 'resumen' || d.tipo === 'resumen_parte' ? d.tipo : 'explicacion', pregunta: titulo, respuesta: texto, fotos: d.fotos || [], origen_id: d.id }).select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at,clave,origen_id').single());
     S.expl.unshift(n);
     busy(false);
     // Sale del texto normal y abre el sencillo (el normal sigue guardado en el Historial)
-    stack[stack.length - 1] = { v: 'lector', doc: { id: n.id, aid: d.aid, tid: d.tid, temaIds: d.temaIds, tipo: n.tipo, titulo, md: texto, fotos: d.fotos || [], sencilla: true } };
+    stack[stack.length - 1] = { v: 'lector', doc: { id: n.id, aid: d.aid, tid: d.tid, temaIds: d.temaIds, tipo: n.tipo, titulo, md: texto, fotos: d.fotos || [], sencilla: true, origen: d.id } };
     render(); window.scrollTo(0, 0);
     toast('Versión sencilla guardada ✅ La normal sigue en el Historial', 4000);
   } catch (e) { busy(false); aiErr(e); }
@@ -966,7 +1000,7 @@ solución paso a paso
 Si no se lee bien alguna parte de las fotos, dilo.`;
     const texto = await ai(prompt, { fotos: paths, ctx: [{ t: 'apuntes', aid, temas: tid ? [tid] : null }], max: 16000 });
     const titulo = (texto.match(/^#\s+(.+)$/m)?.[1] || (modo === 'correccion' ? 'Ejercicio corregido' : 'Ejercicio explicado')).replace(/[*_`]/g, '').slice(0, 120);
-    const d = await q(sb.from('estudio_explicaciones').insert({ asignatura_id: aid, tema_id: tid, tipo: modo, pregunta: titulo, respuesta: texto, fotos: paths }).select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at').single());
+    const d = await q(sb.from('estudio_explicaciones').insert({ asignatura_id: aid, tema_id: tid, tipo: modo, pregunta: titulo, respuesta: texto, fotos: paths }).select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at,clave,origen_id').single());
     S.expl.unshift(d); busy(false);
     go('lector', { doc: { id: d.id, aid, tid, temaIds: tid ? [tid] : null, tipo: modo, titulo, md: texto, fotos: paths } });
   } catch (e) { busy(false); aiErr(e); }
@@ -1161,7 +1195,7 @@ async function explFallos() {
     const texto = await ai(`${T.asignatura_id ? 'APUNTES DEL ESTUDIANTE:\n{{CTX0}}\n\n===============\n' : ''}El estudiante ha fallado estas preguntas en un test:\n${lista}\n\nExplícale los CONCEPTOS que hay detrás de sus fallos para que no vuelva a fallarlos. Agrupa los fallos por concepto.
 Estructura: # Repaso de tus fallos · por cada concepto: ## (concepto) → por qué se confundió (qué idea errónea tenía), la explicación clara y correcta, un ejemplo y un truco para recordarlo · al final ## ✅ Mini repaso: 3 preguntas con respuesta oculta en <details><summary>Ver respuesta</summary>\n\n...\n\n</details>.`, { ctx: T.asignatura_id ? [{ t: 'apuntes', aid: T.asignatura_id, temas: null }] : [], max: 12000 });
     const aid = T.asignatura_id || S.asigs[0]?.id;
-    const d = await q(sb.from('estudio_explicaciones').insert({ asignatura_id: aid, tipo: 'explicacion', pregunta: 'Mis fallos · ' + (T.titulo || 'test'), respuesta: texto }).select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at').single());
+    const d = await q(sb.from('estudio_explicaciones').insert({ asignatura_id: aid, tipo: 'explicacion', pregunta: 'Mis fallos · ' + (T.titulo || 'test'), respuesta: texto }).select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at,clave,origen_id').single());
     S.expl.unshift(d); busy(false);
     go('lector', { doc: { id: d.id, aid, tid: null, temaIds: null, tipo: 'explicacion', titulo: d.pregunta, md: texto, fotos: [] } });
   } catch (e) { busy(false); aiErr(e); }
@@ -1221,7 +1255,20 @@ const ACT = {
     if (!tx.trim()) { toast('Aún no hay páginas leídas'); return; }
     go('lector', { doc: { id: null, aid: t.asignatura_id, tid: t.id, tipo: 'texto', titulo: t.nombre, md: tx.replace(/^=+ TEMA: .+ =+$/gm, '').replace(/^--- (Página \d+) ---$/gm, '\n---\n**$1**\n'), fotos: [] } });
   },
-  explicar: el => formExplicar(el.dataset.asig, el.dataset.tema || null, el.dataset.modo),
+  explicar: el => {
+    // «Resumen del tema»: si ya está hecho, se abre directamente
+    const tid = el.dataset.tema || null;
+    if (el.dataset.modo === 'resumen' && tid && resumenGuardado([tid])) return abrirExpl(resumenGuardado([tid]).id);
+    formExplicar(el.dataset.asig, tid, el.dataset.modo);
+  },
+  verNormal: () => cambiarA(cur().doc.origen),
+  rehacerResumen: () => {
+    const d = cur().doc;
+    openModal(`<h3>🔄 ¿Rehacer el resumen?</h3><p style="margin:0">Úsalo si has subido apuntes nuevos. Se escribirá de nuevo con todos tus apuntes y se borrará su versión sencilla (la podrás volver a pedir).</p>
+      <div class="row"><button class="btn grow" id="xNo">Cancelar</button><button class="btn p grow" id="xSi">Rehacer</button></div>`);
+    $('#xNo').onclick = closeModal;
+    $('#xSi').onclick = () => { closeModal(); explicar({ aid: d.aid, tid: d.tid, temaIds: d.temaIds, modo: 'resumen', nivel: 'normal', rehacer: true }); };
+  },
   openExpl: el => abrirExpl(el.dataset.id),
   duda: () => {
     openModal(`<h3>❓ ¿Qué no entiendes?</h3><p class="mute" style="margin:0">Te lo explico lo más fácil posible, con esquemas, tablas y ejemplos de la vida diaria.</p><textarea id="dQ" placeholder="Ej: no entiendo qué es una dependencia transitiva"></textarea><button class="btn p" id="dGo">Preguntar</button>`);

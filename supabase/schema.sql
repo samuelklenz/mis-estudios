@@ -116,3 +116,9 @@ grant select, insert, update, delete on public.estudio_asignaturas, public.estud
 alter table public.estudio_fotos add column if not exists tipo text not null default 'foto' check (tipo in ('foto','documento'));
 alter table public.estudio_fotos add column if not exists nombre text not null default '';
 update storage.buckets set file_size_limit = 26214400, allowed_mime_types = null where id = 'estudio-fotos';
+
+-- Resúmenes guardados (clave = qué temas resume) y versiones sencillas (origen_id = el texto normal)
+alter table public.estudio_explicaciones add column if not exists clave text;
+alter table public.estudio_explicaciones add column if not exists origen_id uuid references public.estudio_explicaciones(id) on delete cascade;
+create index if not exists estudio_expl_origen on public.estudio_explicaciones(origen_id);
+create index if not exists estudio_expl_clave on public.estudio_explicaciones(user_id, clave);
