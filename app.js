@@ -157,7 +157,7 @@ function aiErr(e) {
   toast(c === 'sin_clave' ? 'La IA todavía no está activada.' :
         c === 'limite' ? 'La IA gratuita ha llegado a su límite por ahora. Prueba en un rato.' :
         c === 'imagen_grande' ? 'Las fotos son demasiado grandes, prueba con menos.' :
-        c === "sesion" ? "Vuelve a iniciar sesión." : c === "clave_mala" ? "La clave de la IA no es válida." : c === 'tiempo' ? 'La IA está tardando demasiado, prueba otra vez' : 'No se pudo, prueba otra vez', 4500);
+        c === "sesion" ? "Vuelve a iniciar sesión." : c === "clave_mala" ? "La clave de la IA no es válida." : c === "pago" ? "La IA pide créditos de pago." : c === 'tiempo' ? 'La IA está tardando demasiado, prueba otra vez' : 'No se pudo, prueba otra vez', 4500);
 }
 // ¿Hay páginas ya leídas en estos temas?
 function hayApuntes(aid, temaIds) {

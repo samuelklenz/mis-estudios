@@ -93,15 +93,41 @@ async function groq(key: string, prompt: string, images: Img[], asJson: boolean,
 }
 
 // Ollama Cloud (plan gratis, sin tarjeta): se usa si existe el secreto OLLAMA_API_KEY.
+// Pregunta a Ollama qué modelos hay (la lista cambia a menudo) y recuerda cuáles son de pago.
+const ollamaCache: { modelos?: string[]; fotos: Record<string, boolean>; pago: Set<string> } = { fotos: {}, pago: new Set() };
+async function ollamaModelos(key: string) {
+  if (ollamaCache.modelos) return ollamaCache.modelos;
+  const r = await fetch("https://ollama.com/api/tags", { headers: { Authorization: `Bearer ${key}` } });
+  const d = r.ok ? await r.json() : { models: [] };
+  ollamaCache.modelos = (d.models || []).map((m: { name?: string; model?: string }) => m.name || m.model).filter(Boolean);
+  console.log("Ollama modelos:", ollamaCache.modelos!.join(", "));
+  return ollamaCache.modelos!;
+}
+async function ollamaVeFotos(key: string, m: string) {
+  if (m in ollamaCache.fotos) return ollamaCache.fotos[m];
+  let ok = /vl|vision|gemma3|ministral|llava|kimi-k2\.[5-9]|qwen3\.5/i.test(m);
+  try {
+    const r = await fetch("https://ollama.com/api/show", { method: "POST", headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ model: m }) });
+    if (r.ok) { const d = await r.json(); if (Array.isArray(d.capabilities)) ok = d.capabilities.includes("vision"); }
+  } catch { /* se usa la suposición por el nombre */ }
+  return (ollamaCache.fotos[m] = ok);
+}
 async function ollama(key: string, prompt: string, images: Img[], asJson: boolean) {
   const conFotos = images.length > 0;
-  const modelos = conFotos
-    ? [Deno.env.get("ESTUDIO_OLLAMA_MODELO_FOTOS"), "qwen3-vl:235b-cloud", "ministral-3:14b-cloud", "gemma3:27b-cloud"]
-    : [Deno.env.get("ESTUDIO_OLLAMA_MODELO"), "gpt-oss:120b-cloud", "deepseek-v3.1:671b-cloud", "qwen3-vl:235b-cloud", "gpt-oss:20b-cloud"];
+  const preferidos = conFotos
+    ? [Deno.env.get("ESTUDIO_OLLAMA_MODELO_FOTOS"), "qwen3-vl", "gemma3", "ministral-3", "kimi", "qwen3.5", "mistral"]
+    : [Deno.env.get("ESTUDIO_OLLAMA_MODELO"), "gpt-oss:120b", "glm", "deepseek", "qwen3", "kimi", "gpt-oss", "gemma3", "ministral"];
+  const todos = await ollamaModelos(key);
+  const orden: string[] = [];
+  for (const p of preferidos.filter(Boolean) as string[]) for (const m of todos) if (m.includes(p) && !orden.includes(m)) orden.push(m);
+  for (const m of todos) if (!orden.includes(m)) orden.push(m);
   const user: Record<string, unknown> = { role: "user", content: prompt + (asJson ? "\n\nResponde SOLO con el JSON, sin texto antes ni después." : "") };
   if (conFotos) user.images = images.map((im) => im.data);
-  let last = 0;
-  for (const m of modelos.filter(Boolean) as string[]) {
+  let last = 0, intentos = 0;
+  for (const m of orden) {
+    if (ollamaCache.pago.has(m)) continue;
+    if (conFotos && !(await ollamaVeFotos(key, m))) continue;
+    if (++intentos > 6) break;
     const r = await fetch("https://ollama.com/api/chat", {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" },
@@ -114,11 +140,13 @@ async function ollama(key: string, prompt: string, images: Img[], asJson: boolea
       if (text) return { text };
       continue;
     }
-    console.error("Ollama", m, r.status, (await r.text()).slice(0, 400));
-    if ([400, 403, 404, 413, 429, 500, 502, 503].includes(r.status)) continue;
-    break;
+    const err = (await r.text()).slice(0, 300);
+    console.error("Ollama", m, r.status, err);
+    if (r.status === 402 || r.status === 410) { ollamaCache.pago.add(m); continue; }
+    if (r.status === 401) break;
+    continue;
   }
-  return { error: last === 429 ? "limite" : last === 401 ? "clave_mala" : "ia" };
+  return { error: last === 429 ? "limite" : last === 401 ? "clave_mala" : last === 402 ? "pago" : "ia" };
 }
 
 async function apuntes(sb: SupabaseClient, aid: string, temaIds: string[] | null | undefined) {
