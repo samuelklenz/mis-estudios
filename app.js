@@ -474,7 +474,7 @@ function formTema(aid, t) {
 function borrarTema(tid) {
   const t = temaOf(tid); if (!t) return;
   const n = fotosDe(tid).length;
-  openModal(`<h3>🗑️ ¿Borrar «${esc(t.nombre)}»?</h3><p style="margin:0">Se borrarán también ${n ? `sus ${n} ${n === 1 ? 'foto o documento' : 'fotos y documentos'} de apuntes` : 'sus apuntes'}. Los resúmenes y tests que ya hiciste se quedan en el Historial. No se puede deshacer.</p>
+  openModal(`<h3>🗑️ ¿Borrar «${esc(t.nombre)}»?</h3><p style="margin:0">Se borrarán también ${n === 1 ? 'su foto o documento de apuntes' : n ? `sus ${n} fotos y documentos de apuntes` : 'sus apuntes'}. Los resúmenes y tests que ya hiciste se quedan en el Historial. No se puede deshacer.</p>
     <div class="row"><button class="btn grow" id="xNo">Cancelar</button><button class="btn p grow" id="xSi" style="background:var(--bad)">Borrar tema</button></div>`);
   $('#xNo').onclick = closeModal;
   $('#xSi').onclick = async () => {
