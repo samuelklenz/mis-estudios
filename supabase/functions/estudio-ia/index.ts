@@ -86,9 +86,12 @@ async function groq(key: string, prompt: string, images: Img[], asJson: boolean,
   let last = 0;
   for (const m of orden.slice(0, 6)) {
     const body: Record<string, unknown> = {
-      model: m, temperature: asJson ? 0.4 : 0.6, max_completion_tokens: Math.min(maxTokens, 4000),
+      model: m, temperature: asJson ? 0.4 : 0.6, max_completion_tokens: Math.max(3000, Math.min(maxTokens, 5000)),
       messages: [{ role: "system", content: SISTEMA }, { role: "user", content: conFotos ? content : prompt }],
     };
+    // Que no gaste el espacio de la respuesta «pensando»
+    if (/gpt-oss/.test(m)) { body.reasoning_effort = "low"; body.include_reasoning = false; }
+    else if (/qwen3/.test(m)) body.reasoning_effort = "none";
     if (asJson) body.response_format = { type: "json_object" };
     const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
       method: "POST", headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify(body),
@@ -98,6 +101,7 @@ async function groq(key: string, prompt: string, images: Img[], asJson: boolean,
       const d = await r.json();
       const text = d.choices?.[0]?.message?.content || "";
       if (text) return { text };
+      console.error("Groq vacío", m, d.choices?.[0]?.finish_reason, JSON.stringify(d.usage || {}));
       continue;
     }
     console.error("Groq", m, r.status, (await r.text()).slice(0, 400));
