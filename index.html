@@ -125,7 +125,10 @@ main{padding:16px 0 24px}
 .thumbs img{width:64px;height:84px;object-fit:cover;border-radius:10px}
 
 /* lector (resúmenes y explicaciones) */
-.doc{background:var(--card);border-radius:22px;padding:20px 18px;box-shadow:var(--shadow);font-size:16.5px;line-height:1.65;overflow-wrap:anywhere}
+.doc{background:var(--card);border-radius:22px;padding:24px 26px;box-shadow:var(--shadow);font-size:16.5px;line-height:1.65;overflow-wrap:break-word;word-break:normal;hyphens:manual}
+/* Pantalla de estudio (resúmenes y explicaciones) más ancha */
+body.ancho .wrap{max-width:1120px}
+@media (max-width:600px){.doc{padding:18px 14px;font-size:16px}}
 .doc h1{font-size:25px;margin:6px 0 12px}
 .doc h2{font-size:21px;margin:26px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--line)}
 .doc h3{font-size:18px;margin:18px 0 8px}
@@ -136,8 +139,10 @@ main{padding:16px 0 24px}
 .doc strong{background:linear-gradient(transparent 55%,color-mix(in srgb,var(--hl) 85%,transparent) 55%)}
 .doc blockquote{margin:12px 0;padding:10px 14px;border-left:4px solid var(--acc);background:var(--soft);border-radius:0 12px 12px 0}
 .doc blockquote p:last-child{margin:0}
-.doc table{border-collapse:collapse;width:100%;margin:10px 0 14px;font-size:15px;display:block;overflow-x:auto}
-.doc th,.doc td{border:1px solid var(--line);padding:7px 9px;text-align:left;vertical-align:top}
+.doc table{border-collapse:collapse;width:max-content;min-width:100%;max-width:100%;margin:10px 0 14px;font-size:15px;display:block;overflow-x:auto}
+.doc th,.doc td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top;min-width:120px;max-width:420px;overflow-wrap:normal;word-break:normal}
+.doc code{overflow-wrap:anywhere}
+.doc pre code{overflow-wrap:normal;white-space:pre}
 .doc th{background:var(--soft)}
 .doc code{background:var(--soft);padding:1px 5px;border-radius:6px;font-size:.92em}
 .doc pre{background:var(--soft);padding:12px;border-radius:12px;overflow-x:auto}
@@ -260,6 +265,6 @@ main{padding:16px 0 24px}
 <script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-<script src="app.js?v=20261215c"></script>
+<script src="app.js?v=20261215d"></script>
 </body>
 </html>

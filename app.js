@@ -307,6 +307,7 @@ function setTop(title, back) {
 
 function render() {
   const c = cur(), V = $('#view');
+  document.body.classList.toggle('ancho', c.v === 'lector');
   if (c.v === 'asig' && !asigOf(c.id)) { stack.pop(); return render(); }
   if (c.v === 'tema' && !temaOf(c.id)) { stack.pop(); return render(); }
   ({ hoy: vHoy, asigs: vAsigs, asig: vAsig, tema: vTema, tests: vTests, lector: vLector, test: vTest })[c.v](V, c);
