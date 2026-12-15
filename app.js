@@ -386,6 +386,7 @@ function vAsig(V, c) {
         return `<div class="item tap" data-act="openTema" data-id="${t.id}">
           <span class="chip" style="min-width:34px;justify-content:center">${i + 1}</span>
           <div class="tx"><b>${esc(t.nombre)}</b><span class="mute">${fs.length} ${fs.length === 1 ? 'foto' : 'fotos'}${pend ? ` · ${pend} sin leer` : ''}</span></div>
+          <button class="btn sm ghost" data-act="delTema" data-id="${t.id}" aria-label="Borrar tema" title="Borrar tema" style="color:var(--bad);font-size:18px">🗑️</button>
           <span style="font-size:22px;color:var(--mute)">›</span></div>`;
       }).join('') || `<div class="empty"><b>🗂️</b>Crea los temas de la asignatura (Tema 1, Tema 2…) y dentro sube las fotos de tus apuntes.</div>`}</div>
       <button class="btn p full" style="margin-top:14px" data-act="newTema" data-asig="${a.id}">➕ Nuevo tema</button>`;
@@ -467,18 +468,24 @@ function formTema(aid, t) {
     toast(dir < 0 ? 'Tema subido' : 'Tema bajado');
   };
   $('#tUp').onclick = () => mover(-1); $('#tDown').onclick = () => mover(1);
-  $('#tDel').onclick = () => {
-    openModal(`<h3>¿Borrar «${esc(t.nombre)}»?</h3><p style="margin:0">Se borrarán también sus fotos de apuntes.</p>
-      <div class="row"><button class="btn grow" id="xNo">Cancelar</button><button class="btn p grow" id="xSi" style="background:var(--bad)">Borrar</button></div>`);
-    $('#xNo').onclick = closeModal;
-    $('#xSi').onclick = async () => {
-      const paths = fotosDe(t.id).map(f => f.path);
-      await q(sb.from('estudio_temas').delete().eq('id', t.id));
-      borrarArchivos(paths).catch(() => {});
-      S.temas = S.temas.filter(x => x.id !== t.id); S.fotos = S.fotos.filter(f => f.tema_id !== t.id);
-      S.plan.forEach(p => { if (p.tema_id === t.id) p.tema_id = null; });
-      closeModal(); history.back(); toast('Tema borrado');
-    };
+  $('#tDel').onclick = () => borrarTema(t.id);
+}
+// Borrar un tema (desde la lista, desde dentro del tema o desde «Editar»)
+function borrarTema(tid) {
+  const t = temaOf(tid); if (!t) return;
+  const n = fotosDe(tid).length;
+  openModal(`<h3>🗑️ ¿Borrar «${esc(t.nombre)}»?</h3><p style="margin:0">Se borrarán también ${n ? `sus ${n} ${n === 1 ? 'foto o documento' : 'fotos y documentos'} de apuntes` : 'sus apuntes'}. Los resúmenes y tests que ya hiciste se quedan en el Historial. No se puede deshacer.</p>
+    <div class="row"><button class="btn grow" id="xNo">Cancelar</button><button class="btn p grow" id="xSi" style="background:var(--bad)">Borrar tema</button></div>`);
+  $('#xNo').onclick = closeModal;
+  $('#xSi').onclick = async () => {
+    const paths = fotosDe(tid).map(f => f.path);
+    await q(sb.from('estudio_temas').delete().eq('id', tid));
+    borrarArchivos(paths).catch(() => {});
+    S.temas = S.temas.filter(x => x.id !== tid); S.fotos = S.fotos.filter(f => f.tema_id !== tid);
+    S.plan.forEach(p => { if (p.tema_id === tid) p.tema_id = null; });
+    closeModal();
+    if (cur().v === 'tema' && cur().id === tid) history.back(); else render();
+    toast('Tema borrado');
   };
 }
 
@@ -505,7 +512,8 @@ async function vTema(V, c) {
       <button class="act" data-act="explicar" data-modo="resumen_parte" data-asig="${a.id}" data-tema="${t.id}"><b>✂️</b><strong>Resumir una parte</strong><span>Solo lo que tú pidas</span></button>
       <button class="act" data-act="testTema" data-asig="${a.id}" data-tema="${t.id}"><b>📝</b><strong>Test del tema</strong><span>10 preguntas tipo test</span></button>
       <button class="act" data-act="verTexto" data-id="${t.id}" style="grid-column:1/-1"><b>🔤</b><strong>Texto leído</strong><span>${ok} de ${fs.length} leídos</span></button>
-    </div>`;
+    </div>
+    <button class="btn ghost full" data-act="delTema" data-id="${t.id}" style="color:var(--bad);margin-top:18px">🗑️ Borrar este tema</button>`;
   const imgs = [...V.querySelectorAll('img[data-path]')];
   if (imgs.length) { const u = await urls(imgs.map(i => i.dataset.path)); imgs.forEach(i => i.src = u[i.dataset.path]); }
 }
@@ -1277,6 +1285,7 @@ const ACT = {
     formExplicar(el.dataset.asig, tid, el.dataset.modo);
   },
   verNormal: () => cambiarA(cur().doc.origen),
+  delTema: el => borrarTema(el.dataset.id),
   resumenSencillo: el => resumenSencilloTema(el.dataset.asig, el.dataset.tema),
   rehacerResumen: () => {
     const d = cur().doc;
