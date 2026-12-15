@@ -124,7 +124,9 @@ function pickFiles(modo) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Las fotos (rutas) y los apuntes (ctx) los lee la función en el servidor: las peticiones son pequeñas.
 async function ai(prompt, { fotos = [], ctx = [], json = false, max = 12000 } = {}) {
-  for (let intento = 0; intento < 3; intento++) {
+  // Temas muy largos: antes se prepara su esquema completo (solo una vez por tema)
+  for (const c of ctx) if (c.t === 'apuntes' && c.aid) await prepararApuntes(c.aid, c.temas);
+  for (let intento = 0; intento < 5; intento++) {
     const r = await Promise.race([
       sb.functions.invoke('estudio-ia', { body: { prompt, fotos, ctx, json, max_tokens: max } }),
       sleep(145000).then(() => ({ timeout: true })),
@@ -137,14 +139,83 @@ async function ai(prompt, { fotos = [], ctx = [], json = false, max = 12000 } = 
       if (code === 'sesion') { toast('Tu sesión ha caducado, vuelve a entrar'); await sb.auth.signOut(); }
       throw { code };
     }
-    if (data?.error === 'limite' && intento < 2) {
-      const s = $('#busyS'); for (let k = 25; k > 0; k--) { if (s) s.textContent = 'La IA gratuita está saturada, reintento en ' + k + ' s…'; await sleep(1000); }
+    if (data?.error === 'limite' && intento < 4) {
+      const s = $('#busyS'); for (let k = 30; k > 0; k--) { if (s) s.textContent = 'La IA gratuita está saturada, reintento en ' + k + ' s…'; await sleep(1000); }
       continue;
     }
     if (data?.error) throw { code: data.error };
     return data?.text || '';
   }
   throw { code: 'limite' };
+}
+/* ---------- temas muy largos: esquema completo guardado (la IA gratuita admite poco texto de golpe) ---------- */
+const CABE = 13000;          // letras de apuntes que caben en una petición a la IA gratuita
+const TROZO = 9000;          // tamaño de cada trozo al condensar
+function firmaApuntes(fs) {  // igual que en el servidor
+  const s = fs.filter(f => f.texto.trim()).sort((a, b) => a.id.localeCompare(b.id)).map(f => `${f.id}:${f.texto.length}`).join('|');
+  let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+  return h.toString(16) + '-' + s.length;
+}
+function trocear(texto, tam) {
+  const partes = []; let resto = texto;
+  while (resto.length > tam) {
+    let corte = resto.lastIndexOf('\n---', tam);
+    if (corte < tam * 0.5) corte = resto.lastIndexOf('\n\n', tam);
+    if (corte < tam * 0.5) corte = resto.lastIndexOf('\n', tam);
+    if (corte < tam * 0.5) corte = tam;
+    partes.push(resto.slice(0, corte)); resto = resto.slice(corte);
+  }
+  if (resto.trim()) partes.push(resto);
+  return partes;
+}
+async function condensar(texto, nombre, avisa) {
+  let actual = texto, ronda = 0;
+  while (actual.length > CABE - 1500 && ronda < 3) {
+    ronda++;
+    const trozos = trocear(actual, TROZO);
+    const objetivo = Math.max(1500, Math.floor((CABE - 2000) / trozos.length));
+    const salida = [];
+    for (const [i, tr] of trozos.entries()) {
+      avisa(`Parte ${i + 1} de ${trozos.length}${ronda > 1 ? ' (repaso)' : ''}`);
+      const r = await ai(`Estos son los apuntes de un estudiante del tema «${nombre}» (parte ${i + 1} de ${trozos.length}):
+
+${tr}
+
+===============
+Conviértelos en un ESQUEMA DE ESTUDIO completo para poder estudiar sin el original:
+- Conserva TODAS las definiciones, clasificaciones, tipos, comandos y su sintaxis, fórmulas, datos importantes y un ejemplo clave de cada cosa.
+- Quita relleno, repeticiones, índices, portadas y textos legales.
+- Markdown con títulos ### y listas, frases muy cortas.
+- Extensión máxima: unas ${Math.round(objetivo / 6)} palabras.
+Devuelve SOLO el esquema.`, { max: 2500 });
+      salida.push(r.trim());
+    }
+    actual = salida.join('\n\n');
+  }
+  return actual;
+}
+async function prepararApuntes(aid, temaIds) {
+  const temas = temasDe(aid).filter(t => !temaIds || temaIds.includes(t.id));
+  if (!temas.length) return;
+  const { data, error } = await sb.from('estudio_fotos').select('id,tema_id,texto,orden,created_at,tipo,nombre').in('tema_id', temas.map(t => t.id)).eq('estado', 'ok');
+  if (error || !data) return;
+  const total = data.reduce((n, f) => n + f.texto.length, 0);
+  if (total <= CABE) return;   // cabe todo: no hace falta preparar nada
+  const reparto = Math.max(3000, Math.floor(CABE / temas.length));
+  const tituloAntes = $('#busyT').textContent, subAntes = $('#busyS').textContent, visible = !$('#busy').classList.contains('hide');
+  try {
+    for (const t of temas) {
+      const fs = data.filter(f => f.tema_id === t.id && f.texto.trim()).sort((a, b) => a.orden - b.orden || a.created_at.localeCompare(b.created_at));
+      const largo = fs.reduce((n, f) => n + f.texto.length, 0);
+      if (largo <= reparto) continue;
+      const fir = firmaApuntes(fs);
+      if (t.condensado && t.condensado_firma === fir) continue;   // ya preparado y al día
+      const texto = fs.map(f => f.tipo === 'documento' ? `\n--- Documento: ${f.nombre} ---\n${f.texto.trim()}\n` : `\n--- Página ---\n${f.texto.trim()}\n`).join('');
+      const cond = await condensar(texto, t.nombre, paso => busy(`Preparando tus apuntes de «${t.nombre}»…`, `Son muy largos para la IA gratuita, así que hago un esquema completo. Solo se hace una vez. ${paso}`));
+      await sb.from('estudio_temas').update({ condensado: cond, condensado_firma: fir }).eq('id', t.id);
+      t.condensado = cond; t.condensado_firma = fir;
+    }
+  } finally { if (visible) busy(tituloAntes, subAntes); else busy(false); }
 }
 function parseJSON(t) {
   t = String(t).replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '');
@@ -861,7 +932,7 @@ async function dudaDoc(pregunta, etiqueta) {
   busy('Pensando la respuesta…', 'Un momento');
   try {
     const prompt = `Asignatura: ${asigOf(d.aid)?.nombre || ''}.\n\nAPUNTES DEL ESTUDIANTE:\n{{CTX0}}\n\n===============\nLO QUE YA LE HAS EXPLICADO / RESUELTO:\n{{CTX1}}\n\n===============\nNUEVA DUDA DEL ESTUDIANTE: «${pregunta}»\n\nResuélvesela de la forma MÁS FÁCIL POSIBLE, como si se lo explicaras a alguien que no sabe nada del tema: frases cortas, palabras sencillas, sin tecnicismos (y si usas uno, explícalo en la misma frase). Ve paso a paso y enlaza con lo que ya le explicaste. Empieza directamente con la respuesta (sin repetir la pregunta y sin título #); usa ### para apartados si hace falta.\n\n${P_VISUAL}\n\nTermina con:\n> 💡 **En una frase:** (la respuesta resumida en una sola frase fácil)\n\ny una mini pregunta para comprobar que lo ha entendido, con la respuesta oculta en <details><summary>Ver respuesta</summary>\n\n...\n\n</details>.`;
-    const r = await ai(prompt, { ctx: [{ t: 'apuntes', aid: d.aid, temas: d.temaIds || null }, { t: 'expl', id: d.id }], max: 10000 });
+    const r = await ai(prompt, { ctx: [{ t: 'apuntes', aid: d.aid, temas: d.temaIds || null, max: 6500 }, { t: 'expl', id: d.id }], max: 10000 });
     d.md += `\n\n<div class="q">❓ ${esc(etiqueta || pregunta)}</div>\n\n${r}`;
     await q(sb.from('estudio_explicaciones').update({ respuesta: d.md }).eq('id', d.id));
     busy(false); render();
@@ -887,7 +958,7 @@ ${P_VISUAL}
 Termina con:
 ## ✅ Lo que tienes que recordar
 (5-8 puntos muy cortos)`;
-    const texto = await ai(prompt, { ctx: [{ t: 'apuntes', aid: d.aid, temas: d.temaIds || null }, { t: 'expl', id: d.id }], max: 14000 });
+    const texto = await ai(prompt, { ctx: [{ t: 'apuntes', aid: d.aid, temas: d.temaIds || null, max: 4000 }, { t: 'expl', id: d.id }], max: 14000 });
     const titulo = ('Versión sencilla · ' + String(d.titulo || '').replace(/^Versión sencilla · /, '')).slice(0, 300);
     const n = await q(sb.from('estudio_explicaciones').insert({ asignatura_id: d.aid, tema_id: d.tid || null, tipo: d.tipo === 'resumen' || d.tipo === 'resumen_parte' ? d.tipo : 'explicacion', pregunta: titulo, respuesta: texto, fotos: d.fotos || [], origen_id: d.id }).select('id,asignatura_id,tema_id,tipo,pregunta,fotos,created_at,clave,origen_id').single());
     S.expl.unshift(n);

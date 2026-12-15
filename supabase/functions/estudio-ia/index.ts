@@ -28,7 +28,7 @@ Nunca te inventas datos; si no estás seguro de algo lo dices.
 Formato: Markdown (títulos ##, listas, **negritas**, tablas cuando ayuden). Fórmulas matemáticas en LaTeX entre $...$ o $$...$$.`;
 
 type Img = { data: string; mime: string };
-type Ctx = { t: string; aid?: string; temas?: string[] | null; desde?: string; hasta?: string; id?: string };
+type Ctx = { t: string; aid?: string; temas?: string[] | null; desde?: string; hasta?: string; id?: string; max?: number };
 
 async function gemini(key: string, prompt: string, images: Img[], asJson: boolean, maxTokens: number) {
   const parts: unknown[] = [];
@@ -74,7 +74,7 @@ async function groqModelos(key: string) {
 async function groq(key: string, prompt: string, images: Img[], asJson: boolean, maxTokens: number) {
   const conFotos = images.length > 0;
   const todos = await groqModelos(key);
-  const noChat = /whisper|tts|guard|prompt-guard|orpheus|playai|compound/i;
+  const noChat = /whisper|tts|guard|prompt-guard|orpheus|playai|compound|allam/i;
   const preferidos = conFotos
     ? [Deno.env.get("ESTUDIO_GROQ_MODELO_FOTOS"), "qwen3-vl", "llama-4", "maverick", "scout", "vision", "vl", "qwen3.", "gemma", "kimi", "qwen"]
     : [Deno.env.get("ESTUDIO_GROQ_MODELO"), "gpt-oss-120b", "kimi-k2", "qwen3", "llama-3.3-70b", "gpt-oss", "llama"];
@@ -86,7 +86,7 @@ async function groq(key: string, prompt: string, images: Img[], asJson: boolean,
   let last = 0;
   for (const m of orden.slice(0, 6)) {
     const body: Record<string, unknown> = {
-      model: m, temperature: asJson ? 0.4 : 0.6, max_completion_tokens: Math.min(maxTokens, conFotos ? 8000 : 16000),
+      model: m, temperature: asJson ? 0.4 : 0.6, max_completion_tokens: Math.min(maxTokens, 4000),
       messages: [{ role: "system", content: SISTEMA }, { role: "user", content: conFotos ? content : prompt }],
     };
     if (asJson) body.response_format = { type: "json_object" };
@@ -163,21 +163,37 @@ async function ollama(key: string, prompt: string, images: Img[], asJson: boolea
   return { error: last === 429 ? "limite" : last === 401 ? "clave_mala" : last === 402 ? "pago" : "ia" };
 }
 
-async function apuntes(sb: SupabaseClient, aid: string, temaIds: string[] | null | undefined) {
-  let tq = sb.from("estudio_temas").select("id,nombre,orden,created_at").eq("asignatura_id", aid);
+// Firma de las páginas leídas de un tema (cambia si se añade, quita o corrige algo). Igual que en la app.
+function firma(fs: { id: string; texto: string }[]) {
+  const s = fs.filter((f) => f.texto.trim()).sort((a, b) => a.id.localeCompare(b.id)).map((f) => `${f.id}:${f.texto.length}`).join("|");
+  let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+  return h.toString(16) + "-" + s.length;
+}
+// Apuntes de los temas pedidos. Si no caben en el presupuesto, usa el resumen interno (condensado) de cada tema largo.
+async function apuntes(sb: SupabaseClient, aid: string, temaIds: string[] | null | undefined, presupuesto: number) {
+  let tq = sb.from("estudio_temas").select("id,nombre,orden,created_at,condensado,condensado_firma").eq("asignatura_id", aid);
   if (temaIds && temaIds.length) tq = tq.in("id", temaIds);
   const { data: temas } = await tq;
   if (!temas?.length) return "";
   temas.sort((a, b) => a.orden - b.orden || a.created_at.localeCompare(b.created_at));
-  const { data: fotos } = await sb.from("estudio_fotos").select("tema_id,texto,orden,created_at,tipo,nombre").in("tema_id", temas.map((t) => t.id)).eq("estado", "ok");
-  let out = "";
-  for (const t of temas) {
+  const { data: fotos } = await sb.from("estudio_fotos").select("id,tema_id,texto,orden,created_at,tipo,nombre").in("tema_id", temas.map((t) => t.id)).eq("estado", "ok");
+  const bloques = temas.map((t) => {
     const fs = (fotos || []).filter((f) => f.tema_id === t.id && f.texto.trim()).sort((a, b) => a.orden - b.orden || a.created_at.localeCompare(b.created_at));
-    if (!fs.length) continue;
-    out += `\n\n=============== TEMA: ${t.nombre} ===============\n`;
-    fs.forEach((f, i) => { out += f.tipo === "documento" ? `\n--- Documento: ${f.nombre} ---\n${f.texto.trim()}\n` : `\n--- Página ${i + 1} ---\n${f.texto.trim()}\n`; });
-  }
-  return out;
+    let txt = "";
+    fs.forEach((f, i) => { txt += f.tipo === "documento" ? `\n--- Documento: ${f.nombre} ---\n${f.texto.trim()}\n` : `\n--- Página ${i + 1} ---\n${f.texto.trim()}\n`; });
+    const cond = t.condensado && t.condensado_firma === firma(fs) ? t.condensado : "";
+    return { t, txt, cond };
+  }).filter((b) => b.txt);
+  const cab = (b: { t: { nombre: string } }) => `\n\n=============== TEMA: ${b.t.nombre} ===============\n`;
+  const completo = bloques.map((b) => cab(b) + b.txt).join("");
+  if (completo.length <= presupuesto) return completo;
+  // No cabe: resumen interno de los temas largos y reparto del espacio entre temas
+  const parte = Math.floor(presupuesto / bloques.length) - 80;
+  return bloques.map((b) => {
+    let x = b.txt.length > parte && b.cond ? `(Esquema completo de los apuntes de este tema)\n${b.cond}` : b.txt;
+    if (x.length > parte) x = x.slice(0, parte) + "\n[… apuntes recortados por longitud]";
+    return cab(b) + x;
+  }).join("");
 }
 
 async function delDia(sb: SupabaseClient, desde: string, hasta: string) {
@@ -224,16 +240,18 @@ Deno.serve(async (req) => {
 
   // Contexto: apuntes, lo estudiado en un día, o una explicación guardada
   const ctx = Array.isArray(body.ctx) ? body.ctx.slice(0, 12) : [];
-  let restante = (groqKey || ollamaKey) ? 120000 : 230000; // Groq gratis admite menos texto por petición
+  // La IA gratuita (Groq) admite unas 8.000 «palabras-token» por minuto: el texto de contexto se limita
+  let restante = groqKey ? 15000 : (ollamaKey ? 120000 : 230000);
   for (let i = 0; i < ctx.length; i++) {
     const c = ctx[i];
     let txt = "";
     try {
-      if (c.t === "apuntes" && c.aid) txt = await apuntes(sb, c.aid, c.temas);
+      const tope = Math.min(restante, Number(c.max) || restante);
+      if (c.t === "apuntes" && c.aid) txt = await apuntes(sb, c.aid, c.temas, tope);
       else if (c.t === "dia" && c.desde && c.hasta) txt = await delDia(sb, c.desde, c.hasta);
       else if (c.t === "expl" && c.id) txt = (await sb.from("estudio_explicaciones").select("respuesta").eq("id", c.id).single()).data?.respuesta || "";
     } catch (e) { console.error("ctx", e); }
-    txt = txt.slice(0, Math.max(0, restante)); restante -= txt.length;
+    txt = txt.slice(0, Math.max(0, Math.min(restante, Number(c.max) || restante))); restante -= txt.length;
     prompt = prompt.split(`{{CTX${i}}}`).join(txt || "(vacío)");
   }
 

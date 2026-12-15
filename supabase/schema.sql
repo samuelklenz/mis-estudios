@@ -122,3 +122,7 @@ alter table public.estudio_explicaciones add column if not exists clave text;
 alter table public.estudio_explicaciones add column if not exists origen_id uuid references public.estudio_explicaciones(id) on delete cascade;
 create index if not exists estudio_expl_origen on public.estudio_explicaciones(origen_id);
 create index if not exists estudio_expl_clave on public.estudio_explicaciones(user_id, clave);
+
+-- Apuntes condensados por tema (para temas muy largos y la IA gratuita, que admite poco texto por petición)
+alter table public.estudio_temas add column if not exists condensado text not null default '';
+alter table public.estudio_temas add column if not exists condensado_firma text not null default '';
