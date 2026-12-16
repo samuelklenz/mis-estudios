@@ -877,7 +877,10 @@ async function vLector(V, c) {
   const d = c.doc; const a = asigOf(d.aid);
   setTop((TIPOS[d.tipo] || ['📄', 'Texto'])[1] || 'Texto', true);
   V.innerHTML = `
-    ${a ? `<span class="chip" style="background:color-mix(in srgb,${esc(a.color)} 18%,transparent);margin-bottom:10px">${esc(a.emoji)} ${esc(a.nombre)}${d.tid && temaOf(d.tid) ? ' · ' + esc(temaOf(d.tid).nombre) : ''}</span>` : ''}
+    <div class="row" style="justify-content:space-between;margin-bottom:10px">
+      ${a ? `<span class="chip" style="background:color-mix(in srgb,${esc(a.color)} 18%,transparent)">${esc(a.emoji)} ${esc(a.nombre)}${d.tid && temaOf(d.tid) ? ' · ' + esc(temaOf(d.tid).nombre) : ''}</span>` : '<span></span>'}
+      <button class="btn sm hl" data-act="pdf">📥 Descargar PDF</button>
+    </div>
     ${d.fotos && d.fotos.length ? `<div class="thumbs" id="lThumbs" style="margin:10px 0">${d.fotos.map(p => `<img data-path="${esc(p)}" alt="Foto del ejercicio" class="tap">`).join('')}</div>` : ''}
     ${d.sencilla ? '<div class="chip ok" style="margin:0 0 10px">🐣 Versión sencilla · guardada junto a la normal</div>' : ''}
     <article class="doc" id="lDoc">${md(d.md)}</article>
@@ -906,6 +909,37 @@ function docDe(r) {
   return { id: r.id, aid: r.asignatura_id, tid: r.tema_id, temaIds: deClave || (r.tema_id ? [r.tema_id] : null), tipo: r.tipo, titulo: r.pregunta, md: r.respuesta, fotos: r.fotos || [], clave: r.clave, origen: r.origen_id, sencilla: !!r.origen_id };
 }
 // Abre un texto guardado en lugar del que se está viendo (sin volver atrás)
+/* ---------- descargar el texto (resumen, explicación…) en PDF ---------- */
+async function descargarPDF() {
+  const d = cur().doc, a = asigOf(d.aid), t = temaOf(d.tid);
+  busy('Creando el PDF…', 'Un momento');
+  try {
+    await cargaScript('https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.2/dist/html2pdf.bundle.min.js');
+    const titulo = String(d.titulo || (TIPOS[d.tipo] || ['', 'Apuntes'])[1]).replace(/^Resumen: /, 'Resumen · ');
+    const hoja = document.createElement('div');
+    hoja.className = 'pdfhoja';
+    hoja.innerHTML = `<div class="pdfcab"><b>📚 Mis Estudios</b><span>${esc(a ? a.nombre : '')}${t ? ' · ' + esc(t.nombre) : ''}</span></div>
+      <h1 class="pdftit">${esc(titulo)}${d.sencilla ? ' <small>(versión sencilla)</small>' : ''}</h1>
+      <p class="pdffecha">${esc(fechaBonita(hoyStr()))}</p>
+      <div class="pdfdoc">${$('#lDoc').innerHTML}</div>`;
+    hoja.querySelectorAll('details').forEach(x => x.open = true);   // en el PDF se ven las respuestas
+    const caja = document.createElement('div');
+    caja.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;z-index:-1';
+    caja.appendChild(hoja); document.body.appendChild(caja);
+    const nombre = (titulo.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Resumen') + '.pdf';
+    try {
+      await window.html2pdf().set({
+        margin: [12, 12, 14, 12], filename: nombre,
+        image: { type: 'jpeg', quality: 0.95 },
+        html2canvas: { scale: 2, useCORS: true, backgroundColor: '#ffffff' },
+        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+        pagebreak: { mode: ['css', 'legacy'], avoid: ['h2', 'h3', 'li', 'tr', 'pre', 'blockquote', '.diagrama', 'details', 'p'] },
+      }).from(hoja).save();
+    } finally { caja.remove(); }
+    toast('PDF descargado ✅');
+  } catch (e) { toast('No se pudo crear el PDF, prueba otra vez'); }
+  finally { busy(false); }
+}
 async function cambiarA(id, aviso) {
   busy('Abriendo…');
   const { data, error } = await sb.from('estudio_explicaciones').select('*').eq('id', id).single();
@@ -1357,6 +1391,7 @@ const ACT = {
     formExplicar(el.dataset.asig, tid, el.dataset.modo);
   },
   verNormal: () => cambiarA(cur().doc.origen),
+  pdf: () => descargarPDF(),
   delTema: el => borrarTema(el.dataset.id),
   resumenSencillo: el => resumenSencilloTema(el.dataset.asig, el.dataset.tema),
   rehacerResumen: () => {

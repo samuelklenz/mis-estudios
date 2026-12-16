@@ -151,6 +151,33 @@ body.ancho .wrap{max-width:1120px}
 .doc summary{cursor:pointer;font-weight:800;color:var(--ok)}
 .doc details[open] summary{margin-bottom:6px}
 .doc hr{border:0;border-top:2px dashed var(--line);margin:22px 0}
+/* PDF descargable: siempre en claro, como un folio */
+.pdfhoja{background:#fff;color:#1d2340;font:14px/1.6 Nunito,system-ui,sans-serif;padding:6px 4px;width:770px}
+.pdfcab{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #3b4cca;padding-bottom:8px;margin-bottom:14px;font-size:12.5px;color:#646a82}
+.pdfcab b{color:#3b4cca;font-size:14px}
+.pdftit{font-family:'Bricolage Grotesque',Nunito,sans-serif;font-size:26px;margin:0 0 4px;color:#1d2340}
+.pdftit small{font-size:15px;color:#2f9e6a}
+.pdffecha{margin:0 0 16px;color:#646a82;font-size:12.5px}
+.pdfdoc{overflow-wrap:break-word}
+.pdfdoc h1{font-size:22px;margin:16px 0 8px}
+.pdfdoc h2{font-size:19px;margin:20px 0 8px;padding-bottom:4px;border-bottom:2px solid #e3ddcf;color:#3b4cca}
+.pdfdoc h3{font-size:16px;margin:14px 0 6px}
+.pdfdoc p{margin:0 0 9px}
+.pdfdoc ul,.pdfdoc ol{padding-left:22px;margin:0 0 9px}
+.pdfdoc strong{background:linear-gradient(transparent 55%,#fff07a 55%)}
+.pdfdoc blockquote{margin:10px 0;padding:8px 12px;border-left:4px solid #3b4cca;background:#eef0fb;border-radius:0 10px 10px 0}
+.pdfdoc table{border-collapse:collapse;width:100%;margin:8px 0 12px;font-size:13px}
+.pdfdoc th,.pdfdoc td{border:1px solid #d8d2c4;padding:6px 8px;text-align:left;vertical-align:top}
+.pdfdoc th{background:#eef0fb}
+.pdfdoc code{background:#f1f1f6;padding:1px 4px;border-radius:4px;font-size:12.5px}
+.pdfdoc pre{background:#f1f1f6;padding:10px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.pdfdoc pre code{background:none;padding:0}
+.pdfdoc details{background:#e2f5ea;border-radius:8px;padding:8px 12px;margin:6px 0}
+.pdfdoc summary{font-weight:800;color:#1f8a52;list-style:none}
+.pdfdoc .q{margin-top:18px;padding:8px 12px;border-radius:10px;background:#fff07a;font-weight:800}
+.pdfdoc .diagrama{margin:10px 0;padding:10px;border-radius:12px;background:#eef0fb;text-align:center}
+.pdfdoc .diagrama svg{max-width:100%;height:auto}
+.pdfdoc hr{border:0;border-top:2px dashed #e3ddcf;margin:16px 0}
 .doc .katex-display{overflow-x:auto;overflow-y:hidden;padding:4px 0}
 .doc .diagrama{margin:14px 0;padding:12px;border-radius:16px;background:var(--soft);overflow-x:auto;text-align:center}
 .doc .diagrama svg{max-width:100%;height:auto}
