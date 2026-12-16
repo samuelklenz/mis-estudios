@@ -1441,6 +1441,7 @@ $('#aForgot').addEventListener('click', async () => {
 let arrancado = null;
 async function entrar(u) {
   user = u; pintarUser();
+  sb.rpc('app_registrar', { p_app: 'mis-estudios' }).then(() => {}, () => {}); // panel de usuarios
   if (arrancado === u.id) return; arrancado = u.id;
   $('#auth').classList.add('hide'); $('#app').classList.remove('hide');
   $('#view').innerHTML = '<p class="mute" style="text-align:center;padding:40px">Cargando…</p>';
