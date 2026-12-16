@@ -152,8 +152,8 @@ body.ancho .wrap{max-width:1120px}
 .doc details[open] summary{margin-bottom:6px}
 .doc hr{border:0;border-top:2px dashed var(--line);margin:22px 0}
 /* PDF descargable: siempre en claro, como un folio */
-.pdfhoja{background:#fff;color:#1d2340;font:14px/1.6 Nunito,system-ui,sans-serif;padding:6px 4px;width:770px}
-.pdfcab{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #3b4cca;padding-bottom:8px;margin-bottom:14px;font-size:12.5px;color:#646a82}
+.pdfhoja{background:#fff;color:#1d2340;font:13.5px/1.6 Nunito,system-ui,sans-serif;padding:4px 2px;width:100%;box-sizing:border-box}
+.pdfcab{display:flex;justify-content:space-between;align-items:center;gap:12px;border-bottom:3px solid #3b4cca;padding-bottom:8px;margin-bottom:14px;font-size:12.5px;color:#646a82}
 .pdfcab b{color:#3b4cca;font-size:14px}
 .pdftit{font-family:'Bricolage Grotesque',Nunito,sans-serif;font-size:26px;margin:0 0 4px;color:#1d2340}
 .pdftit small{font-size:15px;color:#2f9e6a}
@@ -166,8 +166,9 @@ body.ancho .wrap{max-width:1120px}
 .pdfdoc ul,.pdfdoc ol{padding-left:22px;margin:0 0 9px}
 .pdfdoc strong{background:linear-gradient(transparent 55%,#fff07a 55%)}
 .pdfdoc blockquote{margin:10px 0;padding:8px 12px;border-left:4px solid #3b4cca;background:#eef0fb;border-radius:0 10px 10px 0}
-.pdfdoc table{border-collapse:collapse;width:100%;margin:8px 0 12px;font-size:13px}
-.pdfdoc th,.pdfdoc td{border:1px solid #d8d2c4;padding:6px 8px;text-align:left;vertical-align:top}
+.pdfdoc table{border-collapse:collapse;width:100%;table-layout:fixed;margin:8px 0 12px;font-size:12.5px}
+.pdfdoc th,.pdfdoc td{border:1px solid #d8d2c4;padding:6px 8px;text-align:left;vertical-align:top;overflow-wrap:break-word}
+.pdfdoc td code,.pdfdoc li code{overflow-wrap:anywhere}
 .pdfdoc th{background:#eef0fb}
 .pdfdoc code{background:#f1f1f6;padding:1px 4px;border-radius:4px;font-size:12.5px}
 .pdfdoc pre{background:#f1f1f6;padding:10px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -292,6 +293,6 @@ body.ancho .wrap{max-width:1120px}
 <script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-<script src="app.js?v=20261216a"></script>
+<script src="app.js?v=20261216b"></script>
 </body>
 </html>

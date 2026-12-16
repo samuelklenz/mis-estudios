@@ -36,11 +36,12 @@ marked.setOptions({ gfm: true, breaks: false });
 function md(text) {
   const maths = [];
   const keep = (tex, display) => { maths.push({ tex, display }); return 'ZQMATH' + (maths.length - 1) + 'ZQ'; };
-  let t = String(text || '');
-  t = t.replace(/\$\$([\s\S]+?)\$\$/g, (_, x) => keep(x, true))
-       .replace(/\\\[([\s\S]+?)\\\]/g, (_, x) => keep(x, true))
-       .replace(/\\\(([\s\S]+?)\\\)/g, (_, x) => keep(x, false))
-       .replace(/(^|[^\\$\d])\$(?!\s)([^\n$]+?)(?<!\s)\$(?!\d)/g, (_, a, x) => a + keep(x, false));
+  // Las fórmulas se buscan solo fuera del código (así «V$DATABASE» o «$1» en SQL no se toman por fórmulas)
+  const formulas = x => x.replace(/\$\$([\s\S]+?)\$\$/g, (_, y) => keep(y, true))
+       .replace(/\\\[([\s\S]+?)\\\]/g, (_, y) => keep(y, true))
+       .replace(/\\\(([\s\S]+?)\\\)/g, (_, y) => keep(y, false))
+       .replace(/(^|[^\\$\p{L}\p{N}_])\$(?!\s)([^\n$]+?)(?<!\s)\$(?![\p{L}\p{N}_])/gu, (_, a, y) => a + keep(y, false));
+  let t = String(text || '').split(/(```[\s\S]*?```|`[^`\n]+`)/g).map((x, i) => i % 2 ? x : formulas(x)).join('');
   let html = DOMPurify.sanitize(marked.parse(t), { ADD_TAGS: ['details', 'summary'] });
   html = html.replace(/ZQMATH(\d+)ZQ/g, (_, i) => {
     const m = maths[+i];
@@ -924,7 +925,7 @@ async function descargarPDF() {
       <div class="pdfdoc">${$('#lDoc').innerHTML}</div>`;
     hoja.querySelectorAll('details').forEach(x => x.open = true);   // en el PDF se ven las respuestas
     const caja = document.createElement('div');
-    caja.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;z-index:-1';
+    caja.style.cssText = 'position:fixed;left:-10000px;top:0;width:700px;z-index:-1';
     caja.appendChild(hoja); document.body.appendChild(caja);
     const nombre = (titulo.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Resumen') + '.pdf';
     try {
